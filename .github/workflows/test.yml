@@ -21,7 +21,9 @@
 # `guest` runs the guest tests (scripts/test-guest.sh) on the firmware, which the runner
 # makes itself as a phone does: the IPSW from Apple's servers (the app's FirmwareDownload.java
 # has the same address), then `fwprep install`. Nothing of the firmware is kept after the run,
-# neither as an artifact nor in a cache.
+# neither as an artifact nor in a cache. There is a run of it for each iOS the phone can have
+# (Device.java's iPhone), iOS 27 and iOS 18, side by side: ikernel's interface, the shared
+# cache's patches and the registry differ between them.
 #
 # `guest-build` builds those tests on a Mac, and the ABI tests (tests/abi) for the Mac as
 # well: it runs them on its own XNU and holds their records against the ones kept in
@@ -61,7 +63,6 @@ permissions:
 env:
   NDK_VERSION: 29.0.14206865
   XCODE_VERSION: "27.2"
-  IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
 
 jobs:
   plan:
@@ -518,7 +519,9 @@ jobs:
       - uses: actions/cache/restore@v6
         id: kept
         with:
-          path: build/guest
+          path: |
+            build/guest
+            build/guest-18
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
 
@@ -544,8 +547,12 @@ jobs:
           /bin/zsh guest/daemon/Tests/run-logic-tests.sh
       - name: Guest tests (arm64e, iOS SDK)
         run: |
+          # The same programs with iOS 18 as their oldest system, for the guest job of iOS 18.
+          rm -rf build/guest build/guest-18
+          IOS_MIN=18.0 scripts/build-guest.sh
+          mv build/guest build/guest-18
           scripts/build-guest.sh
-          rm -rf build/guest/*.dSYM
+          rm -rf build/guest/*.dSYM build/guest-18/*.dSYM
       # The same ABI tests on this Mac's own XNU: the kept records have to be what it answers.
       - name: ABI tests on XNU
         run: |
@@ -554,7 +561,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: guest
-          path: build/guest/
+          path: |
+            build/guest/
+            build/guest-18/
           if-no-files-found: error
 
   guest:
@@ -564,9 +573,21 @@ jobs:
       !cancelled() && needs.plan.outputs.guest == 'true'
       && needs.build-ikernel.result == 'success' && needs.guest-kept.result == 'success'
       && (needs.guest-build.result == 'success' || needs.guest-build.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ios: 27.2.1
+            device: iPhone14,7
+            ipsw: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
+          - ios: 18.6.2
+            device: iPhone14,7-18.6.2
+            ipsw: https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-20981/FB2735B0-A2A2-43AB-8483-331E776BF71F/iPhone14,7_18.6.2_22G100_Restore.ipsw
+    name: guest (iOS ${{ matrix.ios }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     env:
+      IOS: ${{ matrix.ios }}
       IDROID_TARGET: local
       IDROID_LOCAL_DIR: ${{ github.workspace }}/work/local
     steps:
@@ -586,30 +607,42 @@ jobs:
       - uses: actions/cache/restore@v6
         id: kept
         with:
-          path: build/guest
+          path: |
+            build/guest
+            build/guest-18
           key: ${{ needs.guest-kept.outputs.key }}
       - uses: actions/download-artifact@v8
         if: steps.kept.outputs.cache-hit != 'true'
         with:
           name: guest
-          path: build/guest
+          path: build
       - uses: actions/cache/save@v6
         if: steps.kept.outputs.cache-hit != 'true'
         with:
-          path: build/guest
+          path: |
+            build/guest
+            build/guest-18
           key: ${{ needs.guest-kept.outputs.key }}
       - name: Room for the firmware
         run: |
-          # The IPSW (11.4 GB) and the root made of it (22 GB) are there together.
+          # The IPSW (iOS 27's 11.4 GB) and the root made of it (22 GB) are there together.
           df -h /
           mkdir -p "$IDROID_LOCAL_DIR"
           [ "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40 ]
+      # scripts/run.sh takes the programs of build/guest: here they are iOS 18's.
+      - name: iOS 18's guest programs
+        if: matrix.ios == '18.6.2'
+        run: |
+          rm -rf build/guest
+          mv build/guest-18 build/guest
       - name: fwprep
         run: |
           chmod 755 build/android/ikernel build/guest/*
           [ ! -e build/android/ikernel-base ] || chmod 755 build/android/ikernel-base
           scripts/build-fwprep.sh host
       - name: IPSW
+        env:
+          IPSW_URL: ${{ matrix.ipsw }}
         run: |
           if ! command -v aria2c >/dev/null; then
             sudo apt-get update -q && sudo apt-get install -y -q aria2
@@ -619,10 +652,13 @@ jobs:
             -d "$IDROID_LOCAL_DIR" -o fw.ipsw "$IPSW_URL"
           ls -l "$IDROID_LOCAL_DIR/fw.ipsw"
       - name: Install the firmware
+        id: install
+        env:
+          DEVICE: ${{ matrix.device }}
         run: |
           # fwprep prints a line of progress per file: only its steps and its end are shown.
           set -o pipefail
-          time build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" \
+          time build/host/fwprep install -device "$DEVICE" -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" \
             -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" \
             < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
           rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
@@ -636,6 +672,8 @@ jobs:
           # The H.264 preset fix is specific to this job's iPhone cache.
           IDROID_PREPARE=skip scripts/test-guest.sh --no-host avcpreset
       - name: Wallpaper preview and ABI tests
+        # After a failed guest test too: each says something the other does not.
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           # This job pins the iPhone cache. A missing overlay must fail the test.
           test -s "$IDROID_LOCAL_DIR/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/idroid-cpu"
@@ -656,7 +694,8 @@ jobs:
           echo "ok      postersnapshot"
           exit "$abi_rc"
       - name: Basic operations, base against head
-        if: needs.plan.outputs.bench == 'true'
+        # The base need not know iOS 18.
+        if: needs.plan.outputs.bench == 'true' && matrix.ios == '27.2.1'
         run: |
           # No base where the base did not build (the build-ikernel job says so).
           [ -e build/android/ikernel-base ] || { echo "no ikernel of the base: nothing to compare"; exit 0; }

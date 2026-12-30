@@ -41,6 +41,7 @@ for t in $TESTS; do
     echo "ok      $t"
   else
     echo "FAILED  $t"
+    printf '%s\n' "$guest_out" | tail -n 25 | cut -c 1-300 | sed 's/^/    /'
     failed=1
   fi
 done

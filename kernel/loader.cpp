@@ -647,23 +647,69 @@ uint64_t alloc_trampoline_near(uint64_t lo, uint64_t hi, uint64_t len, uint64_t 
   return 0;
 }
 
-// Builds a userspace fast-svc trampoline page at `tramp` (size `tramp_len`) for `sites`.
+// iOS 18's cache lays out its code with no gap in 1.6 GB: alloc_trampoline_near finds nothing
+// near any of it. What it has instead is a small subcache after each large one, only of stubs
+// that reach further than a B, in whole pages: the rest of its first page after the header, and
+// of its last after the last stub, are zeroes that nothing refers to. A range of g_padding is
+// one of those, and shrinks from its start as stubs are put there. Empty for other releases.
+constexpr uint64_t kPaddingAlign = 16;  // where a range begins
+std::vector<vm::Range> g_padding;
+
+void find_cache_padding() {
+  g_padding.clear();
+  for (int i = 0; i < g_nexec_maps; ++i) {
+    const vm::Range r = g_exec_maps[i];
+    if (r.hi - r.lo < 2 * vm::kPage) continue;
+    const auto* first = reinterpret_cast<const uint8_t*>(r.lo);
+    if (memcmp(first, "dyld_v1", 7) != 0) continue;
+    // The one mapping of its file, from its header on.
+    const uint32_t mappings = rd<uint32_t>(first + 0x10);
+    if (mappings > 0x400 || rd<uint32_t>(first + 0x14) != 1 || rd<uint64_t>(first + mappings) != r.lo ||
+        rd<uint64_t>(first + mappings + 8) != r.hi - r.lo || rd<uint64_t>(first + mappings + 16) != 0)
+      continue;
+    // A subcache with images has their patch tables and more after its header, up to the page's end.
+    auto used = [](const uint8_t* page) {
+      uint64_t n = vm::kPage;
+      while (n && !page[n - 1]) --n;
+      return (n + kPaddingAlign - 1) & ~(kPaddingAlign - 1);
+    };
+    const uint64_t header = used(first);
+    if (header > 0x400) continue;
+    g_padding.push_back({r.lo + header, r.lo + vm::kPage});
+    const uint64_t last = r.hi - vm::kPage;
+    g_padding.push_back({last + used(reinterpret_cast<const uint8_t*>(last)), r.hi});
+  }
+  std::sort(g_padding.begin(), g_padding.end(),
+            [](const vm::Range& a, const vm::Range& b) { return a.lo < b.lo; });
+}
+
+// Takes `len` bytes of padding that a B reaches from all of [lo, hi) and back, or 0. The lowest
+// there is: sites are served from the lowest up, and those to come reach it the least.
+uint64_t take_padding(uint64_t lo, uint64_t hi, uint64_t len) {
+  constexpr uint64_t kReach = (1ull << 27) - 16;
+  for (vm::Range& r : g_padding) {
+    if (r.hi - r.lo < len || r.lo + kReach < hi) continue;
+    if (r.lo + len > lo + kReach) break;
+    const uint64_t at = r.lo;
+    r.lo += len;
+    return at;
+  }
+  return 0;
+}
+
+// Builds a userspace fast-svc trampoline for `sites` in `mem`, to run at `tramp`.
 // Layout:
 //   +0x00..+0x17: shared 6-insn dispatcher (saves x15, loads pc_table[i] into fast_uc.pc, br host)
 //   +0x18..+0x1F: .quad &idroid_fast_svc_entry
 //   +0x20..      : N * 16-byte per-site thunks (mrs x17,tpidr_el0; str x16,[x17,#72]; movz x16,#i; b +0)
 //   +pc_table_off: N * 8-byte return PCs (sites[i] + 4)
-bool emit_svc_trampoline(uint64_t tramp, uint64_t tramp_len, const std::vector<uint64_t>& sites) {
+bool build_svc_trampoline(uint8_t* mem, uint64_t tramp, uint64_t tramp_len, const std::vector<uint64_t>& sites) {
   if (sites.empty() || sites.size() > 65535) return false;
   uint64_t pc_table_off = 0x20 + sites.size() * 16;
   uint64_t need = pc_table_off + sites.size() * 8;
   if (need > tramp_len || pc_table_off - 4 >= (1ull << 20)) return false;
 
-  void* mem = mmap(reinterpret_cast<void*>(tramp), tramp_len, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-  if (mem == MAP_FAILED) return false;
-
-  auto* w = reinterpret_cast<uint32_t*>(tramp);
+  auto* w = reinterpret_cast<uint32_t*>(mem);
   constexpr uint32_t kOffTmp15 = static_cast<uint32_t>(__builtin_offsetof(ThreadHost, tmp_x15));
   constexpr uint32_t kOffTmp16 = static_cast<uint32_t>(__builtin_offsetof(ThreadHost, tmp_x16));
   constexpr uint32_t kOffFastPc = static_cast<uint32_t>(__builtin_offsetof(ThreadHost, fast_uc) +
@@ -677,22 +723,30 @@ bool emit_svc_trampoline(uint64_t tramp, uint64_t tramp_len, const std::vector<u
   w[4] = 0x58000000u | (2u << 5) | 16u;  // ldr x16, [pc, #8] (+0x18)
   w[5] = 0xD61F0200u;  // br x16
   uint64_t host_entry = reinterpret_cast<uint64_t>(&idroid_fast_svc_entry);
-  memcpy(reinterpret_cast<void*>(tramp + 0x18), &host_entry, 8);
+  memcpy(mem + 0x18, &host_entry, 8);
 
   for (size_t i = 0; i < sites.size(); ++i) {
     uint64_t t_addr = tramp + 0x20 + i * 16;
-    uint32_t* tw = reinterpret_cast<uint32_t*>(t_addr);
+    uint32_t* tw = w + (t_addr - tramp) / 4;
     tw[0] = kMrsTpidrEl0 | 17u;  // mrs x17, tpidr_el0
     tw[1] = 0xF9000000u | ((kOffTmp16 / 8) << 10) | (17u << 5) | 16u;  // str x16, [x17, #TH_TMP16]
     tw[2] = 0xD2800000u | (static_cast<uint32_t>(i) << 5) | 16u;  // movz x16, #i
-    if (!encode_b(t_addr + 12, tramp, &tw[3])) {
-      munmap(mem, tramp_len);
-      return false;
-    }
+    if (!encode_b(t_addr + 12, tramp, &tw[3])) return false;
     uint64_t ret_pc = sites[i] + 4;
-    memcpy(reinterpret_cast<void*>(tramp + pc_table_off + i * 8), &ret_pc, 8);
+    memcpy(mem + pc_table_off + i * 8, &ret_pc, 8);
   }
+  return true;
+}
 
+// The same on pages of its own.
+bool emit_svc_trampoline(uint64_t tramp, uint64_t tramp_len, const std::vector<uint64_t>& sites) {
+  void* mem = mmap(reinterpret_cast<void*>(tramp), tramp_len, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+  if (mem == MAP_FAILED) return false;
+  if (!build_svc_trampoline(static_cast<uint8_t*>(mem), tramp, tramp_len, sites)) {
+    munmap(mem, tramp_len);
+    return false;
+  }
   __builtin___clear_cache(reinterpret_cast<char*>(tramp), reinterpret_cast<char*>(tramp + tramp_len));
   if (mprotect(mem, tramp_len, PROT_READ | PROT_EXEC) != 0) {
     munmap(mem, tramp_len);
@@ -750,8 +804,7 @@ static_assert(kOffTsd % 8 == 0 && kOffTsd / 8 < 4096);
 static_assert(kOffCpuRegister % 8 == 0 && kOffCpuRegister / 8 < 4096);
 
 // B to the stub and back, changing only the original destination register.
-bool emit_host_read(uint32_t* stub, uint64_t site, uint32_t rd, uint32_t off, uint32_t* branch) {
-  const uint64_t at = reinterpret_cast<uint64_t>(stub);
+bool emit_host_read(uint32_t* stub, uint64_t at, uint64_t site, uint32_t rd, uint32_t off, uint32_t* branch) {
   if (rd == 31) return false;  // as the base of a load it would be sp
   if (!encode_b(site, at, branch) || !encode_b(at + 8, site + 4, &stub[2])) return false;
   stub[0] = kMrsTpidrEl0 | rd;                                 // mrs xN, tpidr_el0
@@ -775,7 +828,7 @@ bool emit_host_reads(TSDSites& sites, uint32_t off) {
   auto* stub = static_cast<uint32_t*>(mem);
   TSDSites branches = sites;
   for (auto& [pc, word] : branches) {
-    if (!emit_host_read(stub, pc, word, off, &word)) {
+    if (!emit_host_read(stub, reinterpret_cast<uint64_t>(stub), pc, word, off, &word)) {
       vm::release(addr, len);
       return false;
     }
@@ -790,6 +843,26 @@ bool emit_host_reads(TSDSites& sites, uint32_t off) {
   g_ro_ranges[g_nro_ranges++] = {addr, addr + len};
   sites.swap(branches);
   return true;
+}
+
+// The same with the stubs in the cache's padding, each wherever it finds room. `sites` keeps
+// those that did; returns the others, as they were.
+TSDSites emit_padding_reads(TSDSites& sites, uint32_t off) {
+  TSDSites placed, left, words;
+  for (const auto& [pc, reg] : sites) {
+    uint32_t stub[3], branch;
+    uint64_t at = 0;
+    if (reg != 31) at = take_padding(pc, pc + 4, sizeof stub);
+    if (!at || !emit_host_read(stub, at, pc, reg, off, &branch)) {
+      left.emplace_back(pc, reg);
+      continue;
+    }
+    for (int i = 0; i < 3; ++i) words.emplace_back(at + i * 4, stub[i]);
+    placed.emplace_back(pc, branch);
+  }
+  patch_pages_words(words);
+  sites.swap(placed);
+  return left;
 }
 
 // fwprep's writeTSDIndex records (PC << 5 | Rd) before rewriting the MRS.
@@ -910,8 +983,10 @@ void patch_tsd_sites(TSDSites& patches, vm::Range mapping = {}) {
   if (patches.empty()) return;
   const uint64_t first = patches.front().first;
   if (!emit_host_reads(patches, kOffTsd)) {
-    ILOG(kLoad, "no TSD stubs near %#llx", (unsigned long long)first);
-    return;
+    const TSDSites left = emit_padding_reads(patches, kOffTsd);
+    if (!left.empty())
+      ILOG(kLoad, "no TSD stubs near %#llx for %zu reads", (unsigned long long)left.front().first, left.size());
+    if (patches.empty()) return;
   }
   const size_t count = patches.size();
   patch_tsd_branches(patches, mapping);
@@ -1029,14 +1104,24 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
     }
 
     if (!svc_sites.empty()) {
-      uint64_t tramp_len = vm::round_up(0x20 + svc_sites.size() * 24);
+      const uint64_t need = 0x20 + svc_sites.size() * 24;
+      uint64_t tramp_len = vm::round_up(need);
       uint64_t tramp = alloc_trampoline_near(svc_sites.front(), svc_sites.back() + 4, tramp_len);
-      if (tramp && emit_svc_trampoline(tramp, tramp_len, svc_sites)) {
+      bool built = tramp && emit_svc_trampoline(tramp, tramp_len, svc_sites);
+      if (built) {
         if (g_nro_ranges < kMaxRoRanges) {
           g_ro_ranges[g_nro_ranges++] = {tramp, tramp + tramp_len};
         } else {
           g_cache_overflow = true;
         }
+      } else if ((tramp = take_padding(svc_sites.front(), svc_sites.back() + 4, need))) {
+        std::vector<uint64_t> mem(need / 8);
+        built = build_svc_trampoline(reinterpret_cast<uint8_t*>(mem.data()), tramp, need, svc_sites);
+        const auto* words = reinterpret_cast<const uint8_t*>(mem.data());
+        for (uint64_t at = 0; built && at < need; at += 4)
+          word_patches.emplace_back(tramp + at, rd<uint32_t>(words + at));
+      }
+      if (built) {
         for (size_t i = 0; i < svc_sites.size(); ++i) {
           uint32_t b_insn = 0;
           if (encode_b(svc_sites[i], tramp + 0x20 + i * 16, &b_insn)) {
@@ -1060,10 +1145,12 @@ void patch_cpu_reads(std::vector<TSDSites>& images) {
   std::vector<std::pair<uint64_t, uint32_t>> word_patches;
   size_t total = 0, zero = 0;
   for (TSDSites& sites : images) {
-    const bool stubs = emit_host_reads(sites, kOffCpuRegister);
     total += sites.size();
-    if (!stubs) zero += sites.size();
-    for (auto& [pc, word] : sites) word_patches.emplace_back(pc, stubs ? word : kMovFromXzr | word);
+    TSDSites left;
+    if (!emit_host_reads(sites, kOffCpuRegister)) left = emit_padding_reads(sites, kOffCpuRegister);
+    zero += left.size();
+    for (const auto& [pc, branch] : sites) word_patches.emplace_back(pc, branch);
+    for (const auto& [pc, reg] : left) word_patches.emplace_back(pc, kMovFromXzr | reg);
   }
   patch_pages_words(word_patches);
   ILOG(kLoad, "patched %zu tpidr_el0 reads in shared cache, %zu of them to 0", total, zero);
@@ -1248,6 +1335,7 @@ void map_shared_cache(const char* guest_dir) {
   if (identity::phone()) set_counter_rate();
   std::vector<vm::Range> tsd_text;
   std::vector<TSDSites> cpu_reads;
+  if (identity::ios18()) find_cache_padding();
   patch_shared_cache_fast_svc(tsd_text, cpu_reads);
   make_dynamic_region(guest_dir);
   {
@@ -1271,6 +1359,7 @@ void map_shared_cache(const char* guest_dir) {
   }
   patch_cpu_reads(cpu_reads);
   patch_tsd_reads(dirfd(d), tsd_text);
+  g_padding.clear();
   closedir(d);
   if (!g_cache_overflow && g_nro_ranges > 0) {
     std::sort(g_ro_ranges, g_ro_ranges + g_nro_ranges,

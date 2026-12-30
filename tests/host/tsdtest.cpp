@@ -37,7 +37,7 @@ using namespace idroid;
 constexpr uint64_t base = vm::kSharedRegionBase;
 constexpr uint64_t span = 1ull << 27;
 const uint64_t stub = base + span - std::max<uint64_t>(vm::kPage, getpagesize());
-static bool room, used;
+static bool room, used, any_page;
 static uint64_t run_base;
 static int page_writes;
 
@@ -60,7 +60,9 @@ void release(uint64_t addr, uint64_t len) {
 }
 bool write_code(uint64_t addr, const void* data, size_t len, bool) {
   CHECK(len == kPage);
-  if (run_base) {
+  if (any_page) {
+    ++page_writes;
+  } else if (run_base) {
     CHECK(addr == run_base || addr == run_base + 3 * kPage);
     ++page_writes;
   } else {
@@ -401,6 +403,98 @@ static void check_cache() {
   munmap(cache, span);
 }
 
+// iOS 18's cache has no gap to put stubs in: they go in the padding of its subcaches of stubs.
+static void check_padding() {
+  using namespace idroid::loader;
+  constexpr uint64_t size = 8 * vm::kPage;
+  auto* cache = static_cast<uint8_t*>(mmap(reinterpret_cast<void*>(base), size, PROT_READ | PROT_WRITE,
+                                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0));
+  CHECK(cache == reinterpret_cast<void*>(base));
+  auto put32 = [&](uint64_t at, uint32_t v) { memcpy(cache + at, &v, 4); };
+  auto put64 = [&](uint64_t at, uint64_t v) { memcpy(cache + at, &v, 8); };
+  // Code without a header, one with tables after it to the page's end, and one of stubs.
+  constexpr uint64_t tables = 2 * vm::kPage, stubs = 4 * vm::kPage;
+  for (uint64_t at : {tables, stubs}) {
+    memcpy(cache + at, "dyld_v1  arm64e", 16);
+    put32(at + 0x10, 0x228);
+    put32(at + 0x14, 1);
+    put64(at + 0x228, base + at);
+    put64(at + 0x230, 2 * vm::kPage);
+    put32(at + 0x290, 5);
+    cache[at + 2 * vm::kPage - 0x108] = 1;  // the end of what the mapping holds
+  }
+  cache[tables + vm::kPage - 4] = 1;
+  g_nexec_maps = 3;
+  g_exec_maps[0] = {base, base + tables};
+  g_exec_maps[1] = {base + tables, base + stubs};
+  g_exec_maps[2] = {base + stubs, base + stubs + 2 * vm::kPage};
+  constexpr uint64_t head = base + stubs + 0x2a0, tail = base + stubs + 2 * vm::kPage - 0x100;
+  find_cache_padding();
+  CHECK(g_padding.size() == 2);
+  CHECK(g_padding[0].lo == head && g_padding[0].hi == base + stubs + vm::kPage);
+  CHECK(g_padding[1].lo == tail && g_padding[1].hi == base + stubs + 2 * vm::kPage);
+  // A mapping that is not all of its file, or not where its header says, has none.
+  for (uint64_t at : {stubs + 0x228, stubs + 0x230, stubs + 0x238}) {
+    cache[at + 2] ^= 1;
+    find_cache_padding();
+    CHECK(g_padding.empty());
+    cache[at + 2] ^= 1;
+  }
+  find_cache_padding();
+
+  // Only within reach of a B there and back, from every site.
+  CHECK(!take_padding(base + stubs + 2 * span, base + stubs + 2 * span + 4, 12));
+  CHECK(!take_padding(base - span, base - span + 4, 12));
+  CHECK(!take_padding(base - span, base + span + stubs, 12));
+  CHECK(!take_padding(base, base + 4, vm::kPage));
+
+  CHECK(::mprotect(cache, size, PROT_READ | PROT_EXEC) == 0);
+  const std::vector<uint8_t> before(cache, cache + size);
+  any_page = true;
+  const std::vector<uint64_t> svc{base + 0x100, base + 0x200, base + 0x300};
+  const uint64_t need = 0x20 + svc.size() * 24, tramp = take_padding(svc.front(), svc.back() + 4, need);
+  CHECK(tramp == head && g_padding[0].lo == head + need);
+  std::vector<uint64_t> mem(need / 8);
+  CHECK(!build_svc_trampoline(reinterpret_cast<uint8_t*>(mem.data()), tramp, need - 8, svc));
+  CHECK(build_svc_trampoline(reinterpret_cast<uint8_t*>(mem.data()), tramp, need, svc));
+  CHECK(mem[3] == reinterpret_cast<uint64_t>(&idroid_fast_svc_entry));
+  for (size_t i = 0; i < svc.size(); ++i) {
+    const auto* thunk = reinterpret_cast<const uint32_t*>(mem.data()) + 8 + i * 4;
+    uint32_t back;
+    CHECK(encode_b(tramp + 0x20 + i * 16 + 12, tramp, &back) && thunk[3] == back);
+    CHECK(thunk[0] == 0xd53bd051u && thunk[2] == (0xd2800010u | i << 5));
+    CHECK(mem[(0x20 + svc.size() * 16) / 8 + i] == svc[i] + 4);
+  }
+
+  // More reads than fit: the lowest are served, the rest are left as they were.
+  TSDSites sites;
+  const size_t fit = (g_padding[0].hi - g_padding[0].lo) / 12 + (g_padding[1].hi - g_padding[1].lo) / 12;
+  for (size_t i = 0; i < fit + 5; ++i) sites.emplace_back(base + 0x400 + i * 8, 8);
+  sites[1].second = 31;  // never one that loads through sp
+  const TSDSites all = sites, left = emit_padding_reads(sites, kOffTsd);
+  CHECK(sites.size() == fit && left.size() == 5 && left[0] == all[1] && left[4] == all.back());
+  CHECK(page_writes >= 2 && !g_nro_ranges);
+  // Nothing but the padding has changed.
+  for (uint64_t at = 0; at < size; ++at)
+    if (base + at < head || (base + at >= base + stubs + vm::kPage && base + at < tail) || base + at >= tail + 0x100)
+      CHECK(cache[at] == before[at]);
+  patch_pages_words(sites);
+  ThreadHost th{};
+  th.tsd = reinterpret_cast<uint64_t>(&th.tsd);
+  // `ret` follows each read.
+  std::vector<std::pair<uint64_t, uint32_t>> rets;
+  for (const auto& [pc, word] : all) rets.emplace_back(pc + 4, 0xd65f03c0u);
+  patch_pages_words(rets);
+  for (const auto& [pc, word] : sites) {
+    Result got = read_tsd(reinterpret_cast<void*>(pc), &th, 0x494);
+    CHECK(got.value == th.tsd && got.x18 == 0x494);
+  }
+  any_page = false;
+  g_padding.clear();
+  munmap(cache, size);
+  puts("ok stubs in the cache's padding");
+}
+
 int main() {
   if (!loader::is_tsd_read(0xaa1203e8u) ||  // mov x8, x18
       loader::is_tsd_read(0xaa1203f2u) ||   // mov x18, x18
@@ -411,6 +505,7 @@ int main() {
     return 1;
   }
   check_tsd_run();
+  check_padding();
   check_cache();
   puts("ok TSD and CPU number reads follow ThreadHost and preserve x18");
   return 0;

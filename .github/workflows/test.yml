@@ -582,11 +582,8 @@ jobs:
             ipsw: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
           - ios: 18.6.2
             device: iPhone14,7-18.6.2
-            # iOS 18's cache is one run of code with no gap for ikernel's stubs within reach of
-            # it (loader.cpp alloc_trampoline_near): every thread is told it runs on CPU 0, and
-            # libSystem reads its thread's data from x18, whatever a caller keeps there.
             # postersnapshot: PosterBoard's patches for a phone without a GPU host are iOS 27's alone.
-            known: cpunumber scratchx18 postersnapshot
+            known: postersnapshot
             ipsw: https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-20981/FB2735B0-A2A2-43AB-8483-331E776BF71F/iPhone14,7_18.6.2_22G100_Restore.ipsw
     name: guest (iOS ${{ matrix.ios }})
     runs-on: ubuntu-24.04-arm

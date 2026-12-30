@@ -585,7 +585,8 @@ jobs:
             # iOS 18's cache is one run of code with no gap for ikernel's stubs within reach of
             # it (loader.cpp alloc_trampoline_near): every thread is told it runs on CPU 0, and
             # libSystem reads its thread's data from x18, whatever a caller keeps there.
-            known: cpunumber scratchx18
+            # postersnapshot: PosterBoard's patches for a phone without a GPU host are iOS 27's alone.
+            known: cpunumber scratchx18 postersnapshot
             ipsw: https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-20981/FB2735B0-A2A2-43AB-8483-331E776BF71F/iPhone14,7_18.6.2_22G100_Restore.ipsw
     name: guest (iOS ${{ matrix.ios }})
     runs-on: ubuntu-24.04-arm
@@ -681,6 +682,8 @@ jobs:
       - name: Wallpaper preview and ABI tests
         # After a failed guest test too: each says something the other does not.
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          IDROID_KNOWN_FAILURES: ${{ matrix.known }}
         run: |
           # This job pins the iPhone cache. A missing overlay must fail the test.
           # iOS 18's patches are in its cache itself: it has no overlay.
@@ -695,11 +698,20 @@ jobs:
           poster_rc=0
           wait "$poster_pid" || poster_rc=$?
           cat "$RUNNER_TEMP/poster.log"
+          known=false
+          case " $IDROID_KNOWN_FAILURES " in *' postersnapshot '*) known=true ;; esac
           if [ "$poster_rc" -ne 0 ] || ! grep -q '^done$' "$RUNNER_TEMP/poster.log"; then
-            echo "FAILED  postersnapshot (exit $poster_rc)"
+            if ! $known; then
+              echo "FAILED  postersnapshot (exit $poster_rc)"
+              exit 1
+            fi
+            echo "known   postersnapshot (exit $poster_rc)"
+          elif $known; then
+            echo "FAILED  postersnapshot (passes: take it off the known failures)"
             exit 1
+          else
+            echo "ok      postersnapshot"
           fi
-          echo "ok      postersnapshot"
           exit "$abi_rc"
       - name: Basic operations, base against head
         # The base need not know iOS 18.

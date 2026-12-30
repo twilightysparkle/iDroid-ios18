@@ -114,6 +114,20 @@ int main() {
           "its button child follows, unchanged and without its header");
   }
 
+  // An orientation with its time in a vendor-defined child: neither has a double, and still
+  // only the entry's own header stays.
+  {
+    std::vector<uint8_t> b;
+    append(b, header(0, 2));
+    for (uint32_t v : {36u, 10u, 0u, 0u, 103u, 0u, 0u, 0u, 1u}) append(b, v);
+    append(b, header(0, 1));
+    for (uint32_t v : {36u, 1u, 0u, 1u, 0x2ff15u, 0u, 8u, 0x23456789u, 1u}) append(b, v);
+    std::vector<uint8_t> want(b.begin(), b.begin() + 28 + 36);
+    want.insert(want.end(), b.begin() + 28 + 36 + 28, b.end());
+    b.resize(hid_events_to_fixed(b.data(), static_cast<uint32_t>(b.size())));
+    check(b == want, "events without doubles: the child follows its parent, without its header");
+  }
+
   printf(failures ? "FAIL\n" : "done\n");
   return failures ? 1 : 0;
 }

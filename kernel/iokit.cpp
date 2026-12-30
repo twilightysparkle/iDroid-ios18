@@ -4000,8 +4000,9 @@ void hid_enqueue(HidService& d, const void* data, uint32_t size) {
   data_queue_put(d.queue, kHidQueueSize, d.notify_port, data, size);  // full: the event is lost
 }
 
-// The same for an entry with digitizer or pointer events, which the root's release may want in
-// fixed point (hid_events.h): it is then rewritten in place. Lock held.
+// The same for an entry with digitizer or pointer events, or with any event that has children:
+// the root's release may want the former in fixed point, and the latter after a single header
+// (hid_events.h). The entry is then rewritten in place. Lock held.
 void hid_enqueue_events(HidService& d, void* data, uint32_t size) {
   hid_enqueue(d, data, g_hid_doubles ? size : hid_events_to_fixed(data, size));
 }
@@ -4440,7 +4441,7 @@ void enqueue_gamepad(HidService& d, const GamepadSlot& pad, uint32_t buttons, co
       if (info.vendor == 0x045e) field(25 + i, buttons >> (20 + i) & 1);
     }
   }
-  hid_enqueue(d, &q, sizeof q);
+  hid_enqueue_events(d, &q, sizeof q);
 }
 
 // Share and the other system buttons are consumer keys, not extra stick samples.
@@ -4524,7 +4525,7 @@ void pad_sensor(GamepadSlot& pad, const hostlink::Input& in) {
   q.e.y = fixed(in.motion[1]);
   q.e.z = fixed(in.motion[2]);
   q.e.sequence = ++pad.sequence;
-  hid_enqueue(d, &q, sizeof q);
+  hid_enqueue_events(d, &q, sizeof q);
 }
 
 // A sample of a motion sensor: type 13 accelerometer (g), 20 gyro (degrees a second: CoreMotion
@@ -4588,7 +4589,7 @@ void orientation_from_host(HidService& d, uint32_t orientation, uint64_t time_ns
   q.usage = 2;
   q.length = sizeof q.time;
   q.time = q.h.timestamp;
-  hid_enqueue(d, &q, sizeof q);
+  hid_enqueue_events(d, &q, sizeof q);
 }
 
 // Device motion as the AOP reports it: CoreMotion's report, version 3, in a vendor-defined

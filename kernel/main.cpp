@@ -278,6 +278,13 @@ int main(int argc, char** argv) {
   threads::qos_nice_init();
   if (scratch) path::set_shm_parent(scratch);
   path::set_root(root);
+  {
+    // Before the first fork: every guest process is a copy of this one.
+    const GuestAbi& abi = identity::abi();
+    vm::set_reclaim_abi(abi.reclaim);
+    iosurface::set_abi(abi.surface);
+    iokit::g_hid_doubles = abi.hid_doubles;
+  }
   if (bluetooth::socket_path) {
     // Keep the idle VM fallback for other roots or a developer's own transport.
     const auto& model = identity::get();

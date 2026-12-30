@@ -11,12 +11,14 @@ build_adapter() {
     dir="$stage/native-clock-$1"
     mkdir -p "$dir"
     file="$dir/idroid-stopwatch.dylib"
-    xcrun --sdk "$2" clang -target "arm64e-apple-${3}27.0" -Os -Wall -Wextra -Werror \
+    min=${IOS_MIN:-27.0}
+    if [ "$3" = watchos ]; then min=${WATCHOS_MIN:-27.0}; fi
+    xcrun --sdk "$2" clang -target "arm64e-apple-$3$min" -Os -Wall -Wextra -Werror \
         -dynamiclib -fobjc-arc -framework Foundation -DIDROID_WATCH="$4" \
         -install_name /usr/libexec/idroid-stopwatch.dylib guest/stopwatch/Stopwatch.m guest/stopwatch/Countdown.m guest/stopwatch/Alarm.m -o "$file"
     if [ "$1" = watch ] && [ "$2" = iphoneos ]; then
         # As for the watch Metal bundle, only link frameworks available in both guests.
-        xcrun vtool -set-build-version watchos 27.0 27.0 -replace -output "$file.watch" "$file"
+        xcrun vtool -set-build-version watchos "${WATCHOS_MIN:-27.0}" "${WATCHOS_MIN:-27.0}" -replace -output "$file.watch" "$file"
         mv "$file.watch" "$file"
     fi
     codesign -s - -f "$file"

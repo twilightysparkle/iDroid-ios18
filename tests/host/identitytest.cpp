@@ -67,9 +67,57 @@ static void expect(const std::string& spec, bool want) {
   }
 }
 
+// The kernel interface each kind of root gets. get() reads the identity once a process: each
+// root has a child of its own.
+static void check_abi(const char* tmp) {
+  const struct { const char* identity; bool ios18; } roots[] = {
+      {"machine=iPhone14,7\nos_version=18.6.2\nos_build=22G100\nos_release=24.6.0\n", true},
+      {"machine=iPhone14,7\nos_version=18.6\n", true},
+      {"machine=iPhone14,7\nos_version=18.5\n", false},
+      {"machine=iPhone14,7\nos_version=18.60\n", false},
+      {"machine=iPhone14,7\nos_version=27.2.1\n", false},
+      {"machine=iPhone15,2\n", false},
+      {"machine=iPad14,1\nos_version=18.6.2\n", false},
+      {"machine=Watch7,5\nos_version=18.6\n", false},
+      {nullptr, false},  // no file: the phone's on iOS 27
+  };
+  for (const auto& r : roots) {
+    const pid_t child = fork();
+    if (child == 0) {
+      char dir[256];
+      snprintf(dir, sizeof dir, "%s/abitest.XXXXXX", tmp);
+      if (!mkdtemp(dir)) _exit(2);
+      const std::string caches = std::string(dir) + "/System/Library/Caches/idroid";
+      std::error_code ec;
+      std::filesystem::create_directories(caches, ec);
+      if (r.identity) {
+        FILE* f = fopen((caches + "/identity").c_str(), "w");
+        if (!f) _exit(2);
+        fputs(r.identity, f);
+        fclose(f);
+      }
+      path::set_root(dir);
+      const GuestAbi* got = &identity::abi();
+      const bool release = !r.identity || !strstr(r.identity, "os_release")
+                               ? !strcmp(identity::get().os_release, "27.2.0")
+                               : !strcmp(identity::get().os_release, "24.6.0");
+      std::filesystem::remove_all(dir, ec);
+      _exit(got == (r.ios18 ? &kAbi18 : &kAbi27) && identity::ios18() == r.ios18 && release ? 0 : 1);
+    }
+    int status = -1;
+    if (child <= 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status)) {
+      fprintf(stderr, "FAIL kernel interface of root: %s\n", r.identity ? r.identity : "(no identity)");
+      ++failures;
+    } else {
+      printf("ok kernel interface %s\n", r.ios18 ? "iOS 18" : "iOS 27");
+    }
+  }
+}
+
 int main() {
   const char* tmp = getenv("TMPDIR");
   if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+  check_abi(tmp);
   char root[256];
   snprintf(root, sizeof root, "%s/identitytest.XXXXXX", tmp);
   char* dir = mkdtemp(root);

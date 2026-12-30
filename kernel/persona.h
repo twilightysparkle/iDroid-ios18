@@ -8,6 +8,7 @@
 // persona goes on as its user.
 #pragma once
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include "proc.h"
@@ -48,6 +49,39 @@ inline uint32_t persona_for_receiver(const uint8_t (*info)[348], int n, uint32_t
     }
   }
   return may_adopt && (own_uid == kNoUser || own_uid == sent_uid) ? sent : own;
+}
+
+inline void persona_fill(uint8_t* info, uint32_t id, int32_t type, uint32_t uid, const char* name) {
+  memset(info, 0, 348);
+  uint32_t v = 2;  // PERSONA_INFO_V2
+  memcpy(info, &v, 4);
+  memcpy(info + 4, &id, 4);
+  memcpy(info + 8, &type, 4);
+  memcpy(info + 12, &uid, 4);   // gid
+  memcpy(info + 84, &uid, 4);   // gmuid
+  snprintf(reinterpret_cast<char*>(info + 88), 256, "%s", name);
+  memcpy(info + 344, &uid, 4);  // uid
+}
+
+// What a set-up device has before anything asks: the mobile user's personal persona and the
+// system proxy persona launchd looks up. Returns how many.
+inline int preset_personas(uint8_t (*info)[348], bool ios18, bool tv, bool watch) {
+  // tvOS usermanagerd registers all personas itself, including the system one.
+  if (tv) return 0;
+  int n = 0;
+  // usermanagerd derives uid 501's personal persona unique string as this UUID and skips
+  // kpersona_palloc when id 1000 already exists; containermanagerd validates queries by it.
+  // iOS 18's makes up a random one, keeps it in /var/keybags/persona.kb and registers 1000
+  // under it if the id is free. With this one there instead, containermanagerd knows no app's
+  // user and gives out no app group container.
+  if (!ios18)
+    persona_fill(info[n++], 1000, 5 /*PERSONA_DEFAULT*/, 501, "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5");
+  persona_fill(info[n++], kPresetProxyPersona, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
+  // A watch's launchd spawns nothing into a persona, and its daemons still ask for the
+  // caller's (containermanagerd refuses a client without one): there every process is
+  // in the kernel's system persona unless it was put in another.
+  if (watch) persona_fill(info[n++], proc::kSystemPersona, 4 /*PERSONA_SYSTEM*/, 0, "system");
+  return n;
 }
 
 }  // namespace idroid

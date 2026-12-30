@@ -12,7 +12,7 @@ mkdir -p "$O"
 T="$O/idroid-cellular.new"
 rm -f "$T"
 trap 'rm -f "$T"' EXIT
-xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -Wall -fobjc-arc \
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min="${IOS_MIN:-27.0}" -O1 -Wall -fobjc-arc \
   -framework Foundation guest/cellular/idroid-cellular.m -o "$T"
 codesign -f -s - --entitlements guest/cellular/entitlements.plist "$T"
 mv "$T" "$O/idroid-cellular"

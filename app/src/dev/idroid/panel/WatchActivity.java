@@ -53,8 +53,10 @@ public final class WatchActivity extends MainActivity {
         }
     }
 
+    /** The watch is a companion of the iPhone's iOS 27 alone: iOS 18 has not been tried with it. */
     static boolean available(Context c) {
-        return Device.selected(c) == Device.PHONE && Device.PHONE.installed(c) && Device.WATCH.installed(c);
+        return Device.selected(c) == Device.PHONE && Device.PHONE.firmware(c).main()
+                && Device.PHONE.installed(c) && Device.WATCH.installed(c);
     }
 
     // Kernel.class serializes callers in each process. A watch boot must not race

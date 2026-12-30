@@ -119,6 +119,7 @@ static bool g_test_mac = false;
 static bool g_test_vision = false;
 static bool g_test_tv = false;
 static bool g_test_homeview = false;
+static bool g_test_ios18 = false;
 
 static identity::Identity g_test_identity;
 static bool g_test_model_overridden = false;
@@ -131,6 +132,7 @@ bool homeview() { return g_test_homeview; }
 bool tv() { return g_test_tv || homeview(); }
 bool phone() { return !g_test_mac && !tv(); }
 bool ios() { return !g_test_mac && !tv(); }
+bool ios18() { return g_test_ios18; }
 bool model_overridden() { return g_test_model_overridden; }
 const Identity& get() { return g_test_identity; }
 }  // namespace identity
@@ -902,6 +904,29 @@ static void test_trackpad_scroll(const uint32_t* pointer) {
   hostlink::deliver_input({.kind = Input::kDisconnected, .source = 3});
   expect("side buttons preserve a drag, ignore unknown bits and release on unplug", mouse_masks({25, 17, 1, 0}), 1);
 
+  // iOS 18's pointer events, in fixed point (28 + 32 bytes, and 32 for the button): the
+  // host's pointer, then a mouse of its own.
+  iokit::g_hid_doubles = false;
+  for (const bool own : {false, true}) {
+    const uint32_t at = mouse[2];
+    if (own) hostlink::deliver_input({.kind = Input::kMouse, .slot = 1, .source = -1, .a = 1, .motion = {-3.f, 2.f}});
+    else hostlink::deliver_input({.kind = Input::kPointer, .source = 3, .a = 1, .b = 1, .x = .25f, .y = .75f});
+    const uint32_t* entry = mouse + 3 + at / 4;
+    const uint32_t x = own ? static_cast<uint32_t>(-3 * 65536) : 0x4000, y = own ? 2 * 65536 : 0xc000;
+    const bool whole = mouse[2] - at == 4 + 28 + 32 + 32 && entry[0] == 28 + 32 + 32;
+    expect(own ? "iOS 18 mouse entry size" : "iOS 18 pointer entry size", whole, 1);
+    if (whole) {
+      const uint32_t* e = entry + 1 + 28 / 4;
+      const uint32_t* button = e + 32 / 4;
+      expect(own ? "iOS 18 mouse: motion and buttons" : "iOS 18 pointer: place and buttons",
+             e[0] == 32 && e[1] == 17 && e[4] == x && e[5] == y && e[6] == 0 && e[7] == 1, 1);
+      expect("iOS 18 button child is unchanged", button[0] == 32 && button[1] == 2 && button[4] == 1, 1);
+    }
+    if (own) hostlink::deliver_input({.kind = Input::kMouse, .slot = 1, .source = -1, .a = 0});
+    else hostlink::deliver_input({.kind = Input::kDisconnected, .source = 3});
+  }
+  iokit::g_hid_doubles = true;
+
   // A stalled reader: the mouse's own reports (a boot mouse's, no connection's) and the host
   // pointer's (kPointer) wait in the same slot. Past the burst the mouse's release must not
   // merge into the pointer's report, nor the pointer's into the mouse's (submit_report).
@@ -1019,6 +1044,26 @@ static void test_touch_startup() {
   send(Input::kTouch, 3, 0, 2);
   expect("original source releases after hover", pressed != hovered && touch[2] != pressed, 1);
   g_test_vision = false;
+
+  // iOS 18's events, in fixed point: a header (28 bytes), a hand and its finger (104 each).
+  {
+    auto last_entry = [](const uint32_t* q, uint32_t from) { return q + 3 + from / 4; };
+    iokit::g_hid_doubles = false;
+    uint32_t at = touch[2];
+    hostlink::deliver_input({.kind = Input::kTouch, .source = 1, .a = 0, .b = 0, .x = .25f, .y = .5f});
+    const uint32_t* e = last_entry(touch, at);
+    expect("iOS 18 touch entry size", touch[2] - at >= 4 ? e[0] : 0, 28 + 2 * 104);
+    if (touch[2] - at >= 4 + 28 + 2 * 104) {
+      const uint32_t* hand = e + 1 + 28 / 4;
+      const uint32_t* finger = hand + 104 / 4;
+      expect("iOS 18 hand: size and type", hand[0] == 104 && hand[1] == 11, 1);
+      expect("iOS 18 finger: size, type, place", finger[0] == 104 && finger[1] == 11 && finger[4] == 0x4000 && finger[5] == 0x8000, 1);
+      expect("iOS 18 finger: index, type, identity", finger[7] == 1 && finger[8] == 2 && finger[9] == 2, 1);
+      expect("iOS 18 finger: orientation, quality, radius", finger[16] == 2 && finger[17] == 0x10000 && finger[20] == 5 * 0x10000, 1);
+    }
+    send(Input::kTouch, 1, 0, 2);
+    iokit::g_hid_doubles = true;
+  }
   test_trackpad_scroll(pointer);
 
   const uint32_t saved = g_log_mask;
@@ -3590,6 +3635,21 @@ int main() {
   if (payload.size() < 8 || u32At(payload, 0) != 4 || u32At(payload, 4) != 2) {
     printf("FAIL chosen display-scale: expected 2x\n");
     ++failures;
+  }
+  // "IORegistryEntryPropertyKeys" is the names of the entry's properties, as XNU's
+  // IORegistryEntry::copyPropertyKeys has them. iOS 18's MobileGestalt reads the fuse state only
+  // where the list has it; for iOS 27 the name is still one that is not there.
+  {
+    std::string keys, list;
+    putCStr(keys, "IORegistryEntryPropertyKeys");
+    expect("iOS 27 property keys", ask(2805, 1, keys), static_cast<int32_t>(0xe00002f0));
+    g_test_ios18 = true;
+    expect("iOS 18 property keys", ask(2805, 1, keys, nullptr, mig::Kobj::kIoObject, nullptr, &list), 0);
+    g_test_ios18 = false;
+    expect("property keys are an array", list.find("<array") != std::string::npos, 1);
+    expect("property keys have display-scale", list.find("<string>display-scale</string>") != std::string::npos, 1);
+    expect("property keys have Flag", list.find("<string>Flag</string>") != std::string::npos, 1);
+    expect("property keys leave out the values", list.find("<key>") == std::string::npos, 1);
   }
   std::string miss;
   putCStr(miss, "Missing");

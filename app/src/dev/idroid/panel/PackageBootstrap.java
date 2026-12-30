@@ -168,7 +168,7 @@ final class PackageBootstrap {
             if (marker.createNewFile()) modes.setMode(marker, 0644, false);
         }
 
-        ensureVirtualPackages(new File(jb, "Library/dpkg/status"));
+        ensureVirtualPackages(new File(jb, "Library/dpkg/status"), systemVersion(root));
         normalizeTweakInjectLayout(jb, modes);
 
         for (String[] shim : SHIMS) {
@@ -237,7 +237,21 @@ final class PackageBootstrap {
         }
     }
 
-    static void ensureVirtualPackages(File statusFile) throws IOException {
+    /** The release the root says it is (ProductVersion in its SystemVersion.plist), or iOS 27's. */
+    static String systemVersion(File root) {
+        File plist = new File(root, "System/Library/CoreServices/SystemVersion.plist");
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("<key>ProductVersion</key>\\s*<string>([0-9.]+)</string>")
+                    .matcher(new String(Files.readAllBytes(plist.toPath()), StandardCharsets.UTF_8));
+            if (m.find()) return m.group(1);
+        } catch (IOException e) {
+            // a root without one, as the tests'
+        }
+        return "27.2.1";
+    }
+
+    static void ensureVirtualPackages(File statusFile, String version) throws IOException {
         if (!statusFile.isFile()) return;
         String raw = new String(readAll(statusFile), StandardCharsets.UTF_8);
         String[] lines = raw.split("\n", -1);
@@ -255,8 +269,8 @@ final class PackageBootstrap {
         String txt = repaired.toString();
 
         String[][] pkgs = {
-            {"firmware", "27.2.1", "Virtual iOS firmware version package"},
-            {"cy+os.ios", "27.2.1", "Virtual iOS operating system package"},
+            {"firmware", version, "Virtual iOS firmware version package"},
+            {"cy+os.ios", version, "Virtual iOS operating system package"},
             {"cy+cpu.arm64", "0", "Virtual arm64 CPU architecture package"},
             {"org.swift.libswift", "5.0", "Virtual Swift runtime package"},
             {"libkrw0-plugin", "1.0", "Virtual libkrw plugin placeholder"},

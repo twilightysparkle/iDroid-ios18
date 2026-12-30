@@ -65,9 +65,11 @@ bool g_sileo_enabled = false;
 
 namespace idroid::identity {
 static Identity g_test_identity{};
+static bool g_test_ios18 = false;
 const Identity& get() { return g_test_identity; }
 bool phone() { return true; }
 bool ios() { return true; }
+bool ios18() { return g_test_ios18; }
 bool watch() { return false; }
 bool tv() { return false; }
 bool homeview() { return false; }
@@ -422,7 +424,8 @@ static void test_hw_optional_features() {
   idroid::vm::g_guest_hi = old_hi;
 }
 
-static void test_grade_cputype() {
+// On an arm64e_x1 firmware or, with `ios18`, on iOS 18.6's arm64e one.
+static void test_grade_cputype(bool ios18) {
   using namespace idroid;
   const uint64_t old_hi = vm::g_guest_hi;
   vm::g_guest_hi = UINT64_MAX;
@@ -435,7 +438,8 @@ static void test_grade_cputype() {
   const auto none_addr = reinterpret_cast<uint64_t>(mem + 2 * page);
 
   const uint32_t old_subtype = identity::g_test_identity.cpu_subtype;
-  identity::g_test_identity.cpu_subtype = 12;  // arm64e_x1
+  identity::g_test_identity.cpu_subtype = ios18 ? 2 : 12;  // arm64e, arm64e_x1
+  identity::g_test_ios18 = ios18;
 
   trap::Ctx ctx{};
   int oid = trap::kGradeCpuType;
@@ -453,7 +457,7 @@ static void test_grade_cputype() {
     const char* path = by_name ? "sysctlbyname" : "sysctl";
     auto tag = [&](const char* msg) {
       static char buf[128];
-      snprintf(buf, sizeof buf, "grade_cputype (%s): %s", path, msg);
+      snprintf(buf, sizeof buf, "grade_cputype (%s%s): %s", path, ios18 ? ", iOS 18" : "", msg);
       return buf;
     };
 
@@ -530,8 +534,9 @@ static void test_grade_cputype() {
           tag("inaccessible oldp returns EFAULT"));
   }
 
-  // Non-arm64e_x1 firmware does not answer kern.grade_cputype via OID.
+  // Any other firmware does not answer kern.grade_cputype via OID.
   identity::g_test_identity.cpu_subtype = 2;
+  identity::g_test_ios18 = false;
   {
     int32_t pair[2] = {0x0100000C, 2};
     int32_t grade = -1;
@@ -648,7 +653,8 @@ int main() {
   check_guest_copy();
   check_procargs();
   check_name_and_format();
-  test_grade_cputype();
+  test_grade_cputype(false);
+  test_grade_cputype(true);
   if (failures) return 1;
   printf("all sysctltest checks passed\n");
   return 0;

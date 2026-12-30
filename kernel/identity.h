@@ -4,8 +4,11 @@
 // fwprep writes it beside the IOKit registry (/System/Library/Caches/idroid/identity, lines
 // of key=value) from the device tree and the root's SystemVersion.plist; a root without
 // the file is the phone's (iPhone14,7 on iOS 27.2.1), as every root was before there was one.
+// An iPhone14,7 root of another iOS release has one.
 #pragma once
 #include <cstdint>
+
+#include "guest_abi.h"
 
 namespace idroid::identity {
 
@@ -16,6 +19,7 @@ struct Identity {
   char hostname[32] = "iPhone";
   char os_build[32] = "24B156";         // kern.osversion
   char os_version[32] = "27.2.1";       // kern.osproductversion
+  char os_release[32] = "27.2.0";       // kern.osrelease
   char kern_version[192] =
       "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110";
   uint32_t panel_width = 1170, panel_height = 2532, panel_ppi = 460;
@@ -48,5 +52,11 @@ bool mac();
 // Whether the root's system is iOS, a phone's or an iPad's (iPadOS): what the two have in
 // common and a watch's has not (launchd's personas).
 bool ios();
+// The kernel interface of the root's system: iOS 18.6's for a phone's root with that release,
+// iOS 27's for every other. No other iOS 18 release was compared, and the interface was still
+// changing between them.
+const GuestAbi& abi();
+// Whether that is iOS 18.6's.
+bool ios18();
 
 }  // namespace idroid::identity

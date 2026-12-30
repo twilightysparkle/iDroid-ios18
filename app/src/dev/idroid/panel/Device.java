@@ -10,14 +10,16 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 /**
- * Each device has its own firmware. tools/fwprep/install.go lists the downloadable ones.
- * The iPhone uses files/ itself. Apple Watch, iPad, Mac, Apple TV, HomeView and Vision Pro use
+ * Each device has its own firmware (Firmware), the iPhone two: iOS 27 and iOS 18.
+ * tools/fwprep/install.go lists the downloadable ones. The iPhone's iOS 27 uses files/ itself,
+ * its iOS 18 files/ios18/. Apple Watch, iPad, Mac, Apple TV, HomeView and Vision Pro use
  * files/watch/, files/pad/, files/mac/, files/tv/, files/homeview/ and files/vision/. The welcome screen or
- * Settings selects one device at a time and records its model in files/device, absent for the
- * phone.
+ * Settings selects one firmware at a time and records its key in files/device, absent for the
+ * phone's iOS 27.
  */
 enum Device {
-    PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "27.2.1", "24B156", null,
+    PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", 1170f / 2532f, 1170,
+            new Firmware("iPhone14,7", "27.2.1", "24B156", null,
             "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/"
                     + "iPhone14,7_27.2.1_24B156_Restore.ipsw",
             11435790353L,
@@ -30,9 +32,24 @@ enum Device {
             // The App cryptex (141-08824-252.dmg) inflates to 16777216 bytes.
             new long[] {51588L, 8965061L, 2415919104L, 8388608000L},
             new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
-            50_000_000_000L, 1170f / 2532f, 1170),
+            50_000_000_000L),
+            // iOS 18.6.2, beside iOS 27. The App cryptex inflates to 16777216 bytes here too.
+            new Firmware(Firmware.PHONE_18, "18.6.2", "22G100", "ios18",
+            "https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-20981/FB2735B0-A2A2-43AB-8483-331E776BF71F/"
+                    + "iPhone14,7_18.6.2_22G100_Restore.ipsw",
+            9178153651L,
+            new String[] {
+                    "Firmware/all_flash/DeviceTree.d27ap.im4p",
+                    "043-18958-102.dmg",
+                    "043-19195-102.dmg.aea",
+                    "043-19442-102.dmg.aea"
+            },
+            new long[] {50882L, 8216807L, 1677721600L, 6979321856L},
+            new long[] {11_806_130_832L, 4_349_217_195L, 10_000_000L, 10_000_000L, 300_000_000L},
+            40_000_000_000L)),
     /** Vision Pro (N301AP). The single guest display is a 2x landscape viewport. */
-    VISION("RealityDevice14,1", "Apple Vision Pro", "Apple Vision Pro", "visionOS", "27.2.1", "24N124", "vision",
+    VISION("RealityDevice14,1", "Apple Vision Pro", "Apple Vision Pro", "visionOS", 16f / 9f, 1920,
+            new Firmware("RealityDevice14,1", "27.2.1", "24N124", "vision",
             "https://updates.cdn-apple.com/2026FallFCS/6dde6100-c105-462d-81cc-99bdbd84de8b/"
                     + "Apple_Vision_Pro_27.2.1_24N124_Restore.ipsw",
             13021336589L,
@@ -42,21 +59,23 @@ enum Device {
             // fwprep's System byte count on the N301AP customer image. Space
             // also covers the download, filesystem overhead and first boot.
             new long[] {20_858_159_603L, 0L, 10_000_000L, 10_000_000L, 300_000_000L},
-            45_000_000_000L, 16f / 9f, 1920),
+            45_000_000_000L)),
     /** Apple Watch Series 9, 41 mm. Its firmware has no OS cryptex: the shared cache is on the System volume. */
-    WATCH("Watch7,1", "Apple Watch Series 9", "Apple Watch", "watchOS", "27.2", "24S118", "watch",
+    WATCH("Watch7,1", "Apple Watch Series 9", "Apple Watch", "watchOS", 352f / 430f, 352,
+            new Firmware("Watch7,1", "27.2", "24S118", "watch",
             "https://updates.cdn-apple.com/2026FallFCS/fullrestores/142-48899/8300757E-0764-4393-ACB8-F3B486BF7D19/"
                     + "Watch7,1_27.2_24S118_Restore.ipsw",
             5578255034L,
             new String[] {"Firmware/all_flash/DeviceTree.n207sap.im4p", "141-08453-168.dmg.aea"},
             new long[] {39628L, 5033164800L},
             new long[] {11_201_016_522L, 0L, 10_000_000L, 10_000_000L, 300_000_000L},
-            24_000_000_000L, 352f / 430f, 352),
+            24_000_000_000L)),
     /**
      * iPad mini (6th generation), Wi-Fi: the phone's chip (A15) and the phone's build of the
      * system, as iPadOS. Its firmware is laid out as the phone's is, OS cryptex and all.
      */
-    PAD("iPad14,1", "iPad mini (6th generation)", "iPad", "iPadOS", "27.2.1", "24B156", "pad",
+    PAD("iPad14,1", "iPad mini (6th generation)", "iPad", "iPadOS", 1488f / 2266f, 1488,
+            new Firmware("iPad14,1", "27.2.1", "24B156", "pad",
             "https://updates.cdn-apple.com/2026FallFCS/3817acb0-03ca-45b0-9e74-e37622c5d7a6/"
                     + "iPad_Fall_2021_27.2.1_24B156_Restore.ipsw",
             11076975641L,
@@ -70,9 +89,10 @@ enum Device {
             // The App cryptex is the phone's image, stored in 8965061 bytes here too.
             new long[] {40094L, 8965061L, 2415919104L, 8053063680L},
             new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
-            50_000_000_000L, 1488f / 2266f, 1488),
+            50_000_000_000L)),
     /** MacBook Air (M1, J313AP). Universal macOS 27.2.1 (26B131) IPSW with OS and App cryptexes. */
-    MAC("MacBookAir10,1", "MacBook Air", "Mac", "macOS", "27.2.1", "26B131", "mac",
+    MAC("MacBookAir10,1", "MacBook Air", "Mac", "macOS", 16f / 9f, 1920,
+            new Firmware("MacBookAir10,1", "27.2.1", "26B131", "mac",
             "https://updates.cdn-apple.com/2026FallFCS/c202a724-db7e-4d56-917b-110aa0226507/"
                     + "UniversalMac_27.2.1_26B131_Restore.ipsw",
             25595954706L,
@@ -85,24 +105,26 @@ enum Device {
             // The tree inflates to 43208 bytes and the App cryptex (141-12233-179.dmg) to 54525952 bytes.
             new long[] {43125L, 32865328L, 2415919104L, 11274289152L},
             new long[] {18_000_000_000L, 6_440_000_000L, 10_000_000L, 10_000_000L, 300_000_000L},
-            65_000_000_000L, 16f / 9f, 1920),
+            65_000_000_000L)),
     /**
      * Apple HomeView, the square tabletop touchscreen. It runs tvOS with BreadBoard for its
      * home. Its IPSW is laid out as the watch's: the shared cache is on the System volume.
      */
-    HOMEVIEW("HomeAccessory17,1", "Apple HomeView", "HomeView", "HomeView Software", "27.3", "24V669", "homeview",
+    HOMEVIEW("HomeAccessory17,1", "Apple HomeView", "HomeView", "HomeView Software", 1f, 1088,
+            new Firmware("HomeAccessory17,1", "27.3", "24V669", "homeview",
             "https://updates.cdn-apple.com/2026FallFCS/3f1c29a3-3ef4-4b35-b4fd-c3db59a4fe11/"
                     + "HomeAccessory17,1,HomeAccessory17,2_27.3_24V669_Restore.ipsw",
             8534079936L,
             new String[] {"Firmware/all_flash/DeviceTree.j490ap.im4p", "141-74088-081.dmg.aea"},
             new long[] {48783L, 7449083904L},
             new long[] {13_322_605_482L, 0L, 10_000_000L, 10_000_000L, 300_000_000L},
-            29_000_000_000L, 1f, 1088),
+            29_000_000_000L)),
     /**
      * Apple TV 4K (3rd generation), Wi-Fi. Apple publishes no IPSW of it, only the full OTA
      * update, which is downloaded whole (ota): fwprep takes the device tree out of it too.
      */
-    TV("AppleTV14,1", "Apple TV 4K", "Apple TV", "tvOS", "27.3", "24K312", "tv",
+    TV("AppleTV14,1", "Apple TV 4K", "Apple TV", "tvOS", 16f / 9f, 3840,
+            new Firmware("AppleTV14,1", "27.3", "24K312", "tv",
             "https://updates.cdn-apple.com/2026FallFCS/a93d10cd-4d00-446a-9de2-b795e2d4c68e/"
                     + "com_apple_MobileAsset_SoftwareUpdate/"
                     + "e5684ea174d0f327dbd3b8ecb297520eb0aa24f6d6d0a79facce1273800e80b3.aea",
@@ -110,53 +132,33 @@ enum Device {
             new String[] {"e5684ea174d0f327dbd3b8ecb297520eb0aa24f6d6d0a79facce1273800e80b3.aea"},
             new long[] {4966055936L},
             new long[] {11_990_000_000L, 0L, 10_000_000L, 10_000_000L, 300_000_000L},
-            26_000_000_000L, 16f / 9f, 3840);
+            26_000_000_000L));
 
-    /** The model, as fwprep's `-device` takes it, and what the guide calls the device and its system. */
-    final String model, name, kind, system, version, build;
-    private final String subdirectory;  // of files/, or null for files/ itself
-    final String ipswUrl;
-    final long ipswSize;
-    /** The IPSW's members the app downloads, the device tree first, with their sizes in the archive. */
-    final String[] members;
-    final long[] sizes;
-    /**
-     * FirmwareInstall's weights in step order (system, cryptex, cache, registry, data).
-     * The cryptex estimate uses the phone's bytes written, excluding dyld symbols and atlas.
-     * Unpacking now includes rebasing. Only the final patches remain in the cache step.
-     */
-    final long[] installWeights;
-    /** Free storage the whole installation needs (Setup.storageNeededWhole). */
-    final long storageNeeded;
+    /** The model, and what the guide calls the device and its system. */
+    final String model, name, kind, system;
+    /** The device's firmwares, the main one first. */
+    final Firmware[] firmwares;
     /** The panel's shape until the first frame says. */
     final float aspect;
     /** The panel's width in its own pixels, likewise. */
     final int panelWidth;
 
-    Device(String model, String name, String kind, String system, String version, String build, String subdirectory, String ipswUrl,
-           long ipswSize, String[] members, long[] sizes, long[] installWeights, long storageNeeded, float aspect, int panelWidth) {
+    Device(String model, String name, String kind, String system, float aspect, int panelWidth, Firmware... firmwares) {
         this.model = model;
         this.name = name;
         this.kind = kind;
         this.system = system;
-        this.version = version;
-        this.build = build;
-        this.subdirectory = subdirectory;
-        this.ipswUrl = ipswUrl;
-        this.ipswSize = ipswSize;
-        this.members = members;
-        this.sizes = sizes;
-        this.installWeights = installWeights;
-        this.storageNeeded = storageNeeded;
         this.aspect = aspect;
         this.panelWidth = panelWidth;
+        this.firmwares = firmwares;
+        for (Firmware f : firmwares) f.device = this;
     }
 
-    /** What is downloaded, in all. */
-    long downloadTotal() {
-        long n = 0;
-        for (long s : sizes) n += s;
-        return n;
+    /** This device's firmware that is chosen (files/device), or its main one while another device is. */
+    Firmware firmware(Context c) {
+        Firmware f = chosen;
+        if (f == null) f = chosen = read(c);
+        return f.device == this ? f : firmwares[0];
     }
 
     /**
@@ -192,24 +194,9 @@ enum Device {
         return this == TV;
     }
 
-    /** The device tree's file name (the download keeps the base name). */
-    String deviceTree() {
-        if (ota()) return "DeviceTree.j255ap.im4p";
-        return members[0].substring(members[0].lastIndexOf('/') + 1);
-    }
-
-    /** The App cryptex member name in the IPSW, or null when the firmware has none. */
-    String appCryptex() {
-        for (String m : members) if (m.endsWith(".dmg")) return m;
-        return null;
-    }
-
     /** Where this device's root, firmware and logs are. */
     File home(Context c) {
-        if (subdirectory == null) return c.getFilesDir();
-        File d = new File(c.getFilesDir(), subdirectory);
-        d.mkdirs();
-        return d;
+        return firmware(c).home(c);
     }
 
     /**
@@ -220,27 +207,14 @@ enum Device {
         return new Device[] {PHONE, PAD, MAC, WATCH, TV, HOMEVIEW, VISION};
     }
 
-    /** Whether this device's firmware is installed (Kernel.hasFirmware, for any device; makes no directory). */
+    /** Whether this device's firmware is installed (Firmware.installed). */
     boolean installed(Context c) {
-        File home = subdirectory == null ? c.getFilesDir() : new File(c.getFilesDir(), subdirectory);
-        return new File(home, "root/sbin/launchd").exists();
+        return firmware(c).installed(c);
     }
 
-    /**
-     * The build the installed root says it is (ProductBuildVersion in its SystemVersion.plist),
-     * which an imported or older root can have apart from {@link #build}; null when unknown.
-     */
+    /** The build the installed root says it is (Firmware.installedBuild). */
     String installedBuild(Context c) {
-        File home = subdirectory == null ? c.getFilesDir() : new File(c.getFilesDir(), subdirectory);
-        File plist = new File(home, "root/System/Library/CoreServices/SystemVersion.plist");
-        try {
-            String xml = new String(java.nio.file.Files.readAllBytes(plist.toPath()), java.nio.charset.StandardCharsets.UTF_8);
-            java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("<key>ProductBuildVersion</key>\\s*<string>([^<]+)</string>").matcher(xml);
-            return m.find() ? m.group(1).trim() : null;
-        } catch (java.io.IOException | RuntimeException e) {
-            return null;
-        }
+        return firmware(c).installedBuild(c);
     }
 
     /** Resolve the same physical panel for the settings preview and both guest renderers. */
@@ -444,7 +418,8 @@ enum Device {
         return b;
     }
 
-    private static volatile Device current;
+    /** The firmware the app runs, once read from files/device. */
+    private static volatile Firmware chosen;
 
     private static File choice(Context c) {
         return new File(c.getFilesDir(), "device");
@@ -453,32 +428,34 @@ enum Device {
     /** The device the app is now. */
     static Device current(Context c) {
         if (WatchActivity.companion) return WATCH;
-        Device d = current;
-        if (d != null) return d;
-        current = selected(c);
-        return current;
+        Firmware f = chosen;
+        if (f == null) f = chosen = read(c);
+        return f.device;
     }
 
     static Device selected(Context c) {
-        Device d = PHONE;
+        return read(c).device;
+    }
+
+    private static Firmware read(Context c) {
         try {
-            String name = new String(Files.readAllBytes(choice(c).toPath()), StandardCharsets.UTF_8).trim();
-            for (Device x : values()) if (x.model.equals(name)) d = x;
+            Firmware f = Firmware.named(new String(Files.readAllBytes(choice(c).toPath()), StandardCharsets.UTF_8).trim());
+            if (f != null) return f;
         } catch (IOException e) {
             // no choice made: the phone
         }
-        return d;
+        return PHONE.firmwares[0];
     }
 
-    /** Makes the app this device from now on; through Kernel.switchTo, which ends the one that runs. */
-    static void select(Context c, Device d) {
+    /** Makes the app this firmware's device from now on; through Kernel.switchTo, which ends the one that runs. */
+    static void select(Context c, Firmware f) {
         try {
-            if (d == PHONE) Files.deleteIfExists(choice(c).toPath());
-            else Files.write(choice(c).toPath(), d.model.getBytes(StandardCharsets.UTF_8));
+            if (f == PHONE.firmwares[0]) Files.deleteIfExists(choice(c).toPath());
+            else Files.write(choice(c).toPath(), f.key.getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             android.util.Log.w("iDroid", "cannot keep the choice of device", e);
             return;
         }
-        current = d;
+        chosen = f;
     }
 }

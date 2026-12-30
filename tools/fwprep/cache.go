@@ -57,6 +57,7 @@ type codePatch struct {
 	always      bool   // apply privately on iOS with or without a GPU (alwaysFile), with cpuSubcache
 	phone       bool   // only on the known phone cache, plus the known pad if alsoPad
 	alsoPad     bool   // the same target verified in padCacheUUID
+	withGPU     bool   // in a cache of restoreForGPUByCache: stays with a GPU too, nothing is kept to put back
 	addr        uint64
 	expect      []uint32
 	words       []uint32
@@ -913,6 +914,49 @@ var watchCodePatches = []codePatch{
 	{addr: 0x1C3C03CFC, expect: []uint32{0xD503237F}, words: []uint32{0xD65F03C0}},
 }
 
+// iOS 18.6.2 (22G100, iPhone14,7): what iOS 27's patches of the same names do (codePatches,
+// where each is explained), at this cache's addresses. ikernel puts the window server's two
+// back where a GPU's host runs, from the words kept beside the cache (restoreFile); the others
+// do nothing to a process that has a Metal device, or are wanted there too, as on iOS 27.
+// Two of iOS 27's have nothing to patch here: CA::OGL::Context::push_surface has no assertion,
+// and QuartzCore's query_displays has no retry loop.
+const phone18CacheUUID = "e8c275c2b8ac307592b611fa15d0b5c3"
+
+var phone18CodePatches = []codePatch{
+	// The window server's two (windowServerPatches below counts them): AccelServer::renderer()
+	// jumps to Server::sw_renderer(), and CAMetalContextCreate() returns NULL.
+	{addr: 0x18476B7C4, sum: "b5b2271f7ac63bb3e8bda7bd86321f8f47e1f11565615786cc0eff39933d40fb",
+		words: []uint32{branch(0x18476B7C4, 0x1849CF1A0)}},
+	{addr: 0x18488CFE4, sum: "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4",
+		words: []uint32{0xD2800000, 0xD65F03C0}},
+	// CoreImage: -[CIContext initWithOptions:] without a Metal device makes the CPU context
+	// (bl internalSWContextWithOptions:), and does not return nil before it (tbz -> nop).
+	{addr: 0x1937ACBD0, withGPU: true, sum: "a32cde7009b7f2f9ab12d33aa6c34017a1193d6511e79089d169558d428e1dc6",
+		words: []uint32{0x940DEF7C}},
+	{addr: 0x1937ACA8C, withGPU: true, sum: "155e2a91eeeb063b9bb43254328e06bf77817c0530b13fcbdcd2c1ded78c2720",
+		words: []uint32{0xD503201F}},
+	// NeutrinoCore: -[NUDevice_iOS _newRendererWithCIContextOptions:error:] without a Metal
+	// device returns [[NUSoftwareRenderer alloc] init]: adrp/add the class, bl
+	// objc_alloc_init, b to the Metal branch's tail. This release's class has no
+	// initWithOptions:, so the caller's options (its colour space) are not used.
+	{addr: 0x1AA056708, withGPU: true, sum: "5510a33b76658813073eaeebc8610077f386f181da1ed60e04ca912b11447207",
+		words: phone18SoftwareRenderer()},
+	// QuartzCore: the display the apps are told of has extended colours, while the window
+	// server's own flags stay: ldr x9, [x8, #624]; orr x9, x9, #8; str x9, [x20, #8664]; nop.
+	{addr: 0x1847F4860, withGPU: true, sum: "56a4cc1429ff33f5395bb33483bb5f42ec9715c7768b89e410c276cb758ddf0f",
+		words: []uint32{0xF9413909, 0xB27D0129, 0xF910EE89, 0xD503201F}},
+	// PencilKit: no handler for a nil device: cbz x1 to -[PKSelectionView
+	// editingInteractionConfiguration], which is mov x0, #0; ret.
+	{addr: 0x1C42A7314, withGPU: true, sum: "b5b2271f7ac63bb3e8bda7bd86321f8f47e1f11565615786cc0eff39933d40fb",
+		words: []uint32{cbz64(0x1C42A7314, 1, 0x1C42FB4D0)}},
+}
+
+func phone18SoftwareRenderer() []uint32 {
+	const pc = 0x1AA056708
+	adrp, add := adrpAdd(pc, 0, 0x1EDC98DB8) // OBJC_CLASS_$_NUSoftwareRenderer
+	return []uint32{adrp, add, 0x94B74EC4, branch(pc+12, 0x1AA0566CC)}
+}
+
 // macOS 27.2.1 (26B131, MacBookAir10,1).
 const macCacheUUID = "c208f2eb29b03d9eba5645fd90e37b16"
 const macNativeGlyphAddr = 0x18F2F57EC
@@ -1011,13 +1055,30 @@ var patchesByCache = map[string][]codePatch{
 	"547d8c2fd4093c43925b559e06c4c148": nil, // HomeAccessory17,1 24V669
 	"ea61f97a47773ae1b13f1679d66c1aba": nil, // AppleTV14,1 24K312
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
+	phone18CacheUUID:                   phone18CodePatches,
 	macCacheUUID:                       macCodePatches,
 }
 
-// Caches whose own patches are CPU-only GPU disables that ikernel restores when a GPU is
-// present (via idroid-restore / idroid-restore-apps).
+// Caches whose own patches are CPU-only GPU disables, less those marked withGPU, that ikernel
+// restores when a GPU is present (via idroid-restore / idroid-restore-apps).
 var restoreForGPUByCache = map[string]bool{
 	"5d2c3c24243038ad87c8de1e45cab89c": true,
+	phone18CacheUUID:                   true,
+}
+
+// cacheUUID is the UUID, in hex, in the header of the main file of the cache in dir, or ""
+// where there is none to read.
+func cacheUUID(dir string) string {
+	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	uuid := make([]byte, 16)
+	if _, err := f.ReadAt(uuid, 0x58); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(uuid)
 }
 
 // selectCodePatches chooses the patches for the cache in dir, for the calls that follow.
@@ -1033,16 +1094,10 @@ func selectCodePatches(dir string) {
 	replaced.uuid, replaced.words = "", map[uint64]uint32{}
 	replaced.pending = nil
 	replaced.Unlock()
-	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
-	if err != nil {
+	id := cacheUUID(dir)
+	if id == "" {
 		return
 	}
-	defer f.Close()
-	uuid := make([]byte, 16)
-	if _, err := f.ReadAt(uuid, 0x58); err != nil {
-		return
-	}
-	id := fmt.Sprintf("%x", uuid)
 	if id == phoneCacheUUID {
 		activePatches = codePatches
 	} else if id == padCacheUUID {
@@ -1056,7 +1111,7 @@ func selectCodePatches(dir string) {
 		activePatches = p
 		if id == macCacheUUID {
 			const audio = "/System/Library/PrivateFrameworks/BluetoothAudio.framework/Versions/A/BluetoothAudio"
-			if addrs, err := imageAddresses(f.Name(), []string{audio}); err == nil && len(addrs) == 1 {
+			if addrs, err := imageAddresses(filepath.Join(dir, "dyld_shared_cache_arm64e"), []string{audio}); err == nil && len(addrs) == 1 {
 				macBluetoothAudio = addrs[0]
 			}
 		}
@@ -1421,7 +1476,7 @@ func applyCodePatches(b []byte) (int, error) {
 	replaced.Lock()
 	for _, l := range todo {
 		for i, w := range l.p.words {
-			if replaced.uuid != "" {
+			if replaced.uuid != "" && !l.p.withGPU {
 				replaced.words[l.p.addr+uint64(i)*4] = le.Uint32(b[l.off+uint64(i)*4:])
 			}
 			le.PutUint32(b[l.off+uint64(i)*4:], w)
@@ -1702,6 +1757,9 @@ const (
 	phoneCachePatchVersion = "phone-15\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint
 )
 
+// iOS 18.6.2's list has its own version, chosen by the cache's UUID.
+const phone18PatchVersion = "phone18-1\n"
+
 func refreshCachePatches(root string) error {
 	if isMac(root) {
 		return nil // refreshMacCachePatches
@@ -1727,6 +1785,9 @@ func refreshCachePatches(root string) error {
 	}
 	if dir == "" {
 		return nil // no cache yet: an install prepares it with this list
+	}
+	if cacheUUID(dir) == phone18CacheUUID {
+		version = phone18PatchVersion
 	}
 	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
 	if b, err := os.ReadFile(stamp); err == nil && string(b) == version {

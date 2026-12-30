@@ -166,7 +166,8 @@ final class GuestFiles {
      * a short boot wait so slow connections complete once instead of restarting on every boot.
      */
     private static void appCryptex(Context c, File root, Device device) {
-        String member = device.appCryptex();
+        Firmware firmware = device.firmware(c);
+        String member = firmware.appCryptex();
         if (member == null) return;
         boolean mac = device == Device.MAC;
         String sentinel = mac
@@ -205,7 +206,7 @@ final class GuestFiles {
         if (dmg == null) {
             if (!hasUnmeteredInternet(c)) return;
             if (!hasAppCryptexSpace(c, home)) return;
-            BackfillTask task = startAppCryptexBackfill(key, root, cryptexesDir, backfillDir, device, member, stagedDmg);
+            BackfillTask task = startAppCryptexBackfill(key, root, cryptexesDir, backfillDir, firmware, member, stagedDmg);
             try {
                 task.thread.join(APP_CRYPTEX_BOOT_WAIT_MS);
             } catch (InterruptedException e) {
@@ -265,14 +266,14 @@ final class GuestFiles {
     }
 
     private static BackfillTask startAppCryptexBackfill(String key, File root, File cryptexesDir,
-                                                        File backfillDir, Device device,
+                                                        File backfillDir, Firmware firmware,
                                                         String member, File stagedDmg) {
         synchronized (BACKFILL_LOCK) {
             BackfillTask current = activeBackfills.get(key);
             if (current != null && current.thread.isAlive()) return current;
             long deadline = System.nanoTime() + APP_CRYPTEX_BG_DEADLINE_NS;
             if (deadline == 0) deadline = 1L;
-            FirmwareDownload download = FirmwareDownload.forMember(device, 5000, 10000, deadline);
+            FirmwareDownload download = FirmwareDownload.forMember(firmware, 5000, 10000, deadline);
             Thread worker = new Thread(() -> {
                 try {
                     if (download.isStopped() || !root.isDirectory()) return;
@@ -436,7 +437,7 @@ final class GuestFiles {
     private static boolean registry(Context c, File root) {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) return false;
-        File tree = new File(FirmwareDownload.dir(c), Device.current(c).deviceTree());
+        File tree = new File(FirmwareDownload.dir(c), Firmware.current(c).deviceTree());
         java.util.List<String> cmd = new java.util.ArrayList<>(
                 Arrays.asList(fwprep.getPath(), "registry", "-root", root.getPath()));
         if (tree.exists()) cmd.add(tree.getPath());
@@ -505,7 +506,7 @@ final class GuestFiles {
             if (packages) command.add("-packages");
             if (Device.current(c) == Device.VISION) command.add("-vision");
             if (CarPlay.enabled(c)) command.add("-carplay");
-            if (Device.current(c) == Device.PHONE && Device.WATCH.installed(c))
+            if (WatchActivity.available(c))
                 command.add("-watch-companion");
             if (islandFill != null) {
                 command.add("-island-fill");

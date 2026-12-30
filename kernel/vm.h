@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "guest_abi.h"
+
 namespace idroid::vm {
 
 inline constexpr uint64_t kPage = 0x4000;
@@ -137,6 +139,9 @@ int deallocate(uint64_t addr, uint64_t size);
 
 // Per-process deferred reclamation ring buffer (mach_vm_deferred_reclamation_buffer_* and
 // mach_vm_reclaim_update_kernel_accounting_trap). Returns a kern_return_t / mach_error_t.
+// The ring's layout is the root's release's: main sets it, before the first fork.
+void set_reclaim_abi(const ReclaimAbi& abi);
+const ReclaimAbi& reclaim_abi();
 int reclaim_allocate(uint32_t len, uint32_t max_len, uint64_t* addr_out,
                      uint64_t* timestamp_out);
 int reclaim_flush(uint32_t max_entries, uint64_t* bytes_reclaimed_out,

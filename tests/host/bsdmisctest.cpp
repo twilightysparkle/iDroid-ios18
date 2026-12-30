@@ -55,6 +55,7 @@ uint32_t guest_sigpending(ThreadHost*) { return g_sigpending; }
 namespace identity {
 bool mac() { return false; }
 bool ios() { return g_ios; }
+bool ios18() { return false; }
 bool tv() { return false; }
 bool watch() { return false; }
 }  // namespace identity

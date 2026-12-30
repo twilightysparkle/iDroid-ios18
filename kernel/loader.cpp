@@ -473,11 +473,12 @@ void restore_metal_compositor() {
 }
 
 // The same for a cache whose patches fwprep keeps a list of its own for (a watch's: the
-// window server's two, and the face gallery left empty): fwprep wrote what its patches
-// replaced into a file beside the cache when it prepared this firmware (restoreFile in
-// tools/fwprep/cache.go: "uuid HEX", then "ADDRESS WORD" a line), and those words go back, in
-// this process's copy of the pages. Nothing of the firmware is in ikernel for it. The file
-// must be this cache's, by the UUID in the cache's header; a root without one (prepared
+// window server's two, and the face gallery left empty; iOS 18's: the window server's two):
+// fwprep wrote what its patches replaced into a file beside the cache when it prepared this
+// firmware (restoreFile in tools/fwprep/cache.go: "uuid HEX", then "ADDRESS WORD" a line), and
+// those words go back, in this process's copy of the pages. Nothing of the firmware is in
+// ikernel for it. The file must be this cache's, by the UUID in the cache's header; a root
+// without one (prepared
 // before fwprep kept it) stays as it is, drawn on the CPU. Where the window server is kept
 // from the GPU (--gpu-not backboardd: a GPU that draws for the apps alone), the words are
 // those of fwprep's second file, which has all but the window server's (appsRestoreFile).
@@ -1231,8 +1232,9 @@ void map_shared_cache(const char* guest_dir) {
   g_cache_metal = needs_metal();
   if (g_cache_metal) {
     // An iPad's QuartzCore is the phone's, at the phone's addresses (restore_metal_compositor
-    // looks before it writes). macOS has no CPU-only QuartzCore patches to undo.
-    if (identity::ios()) restore_metal_compositor();
+    // looks before it writes). iOS 18's is another, whose replaced words fwprep keeps, as a
+    // watch's. macOS has no CPU-only QuartzCore patches to undo.
+    if (identity::ios() && !identity::ios18()) restore_metal_compositor();
     else if (!identity::mac())
       apply_cache_words(host, gpu::kept_from("backboardd") ? "idroid-restore-apps" : "idroid-restore");
   }

@@ -36,6 +36,7 @@ struct ReclaimRing {
   uint32_t max_len = 0;
 };
 ReclaimRing g_reclaim;
+ReclaimAbi g_reclaim_abi = kAbi27.reclaim;
 Lock g_reclaim_lock;
 
 constexpr uint64_t kMaxPages = (kGuestHiMax - kGuestLo) / kPage;
@@ -1040,7 +1041,8 @@ bool all_used(uint64_t addr, uint64_t len) {
   return true;
 }
 
-// Shared ring layout in iOS / macOS 27.2.1 libsystem_kernel (LP64):
+// Shared ring layout in iOS / macOS 27.2.1 libsystem_kernel (LP64), kAbi27.reclaim; iOS 18.6.2's
+// has its indices and entries elsewhere (kAbi18.reclaim):
 //   offset  16 (0x10): uint32_t len, uint32_t max_len
 //   offset  56 (0x38): atomic uint64_t last_sample_time
 //   offset  64 (0x40): atomic uint64_t kernel_accounting_ts
@@ -1051,11 +1053,7 @@ bool all_used(uint64_t addr, uint64_t len) {
 //   offset 104 (0x68): atomic uint64_t tail
 //   offset 128 (0x80): entries[] (16 bytes each: address, size, behavior, pad[3])
 constexpr uint64_t kReclaimMaxBufferSize = 128ull << 20;
-constexpr uint64_t kReclaimHeaderSize = 128;
 constexpr uint64_t kReclaimEntrySize = 16;
-constexpr uint64_t kReclaimHeadOff = 88;
-constexpr uint64_t kReclaimBusyOff = 96;
-constexpr uint64_t kReclaimTailOff = 104;
 constexpr uint8_t kReclaimActionFree = 1;
 constexpr uint8_t kReclaimActionDeallocate = 2;
 constexpr int kReclaimResourceShortage = static_cast<int>((0x8u << 26) | (1u << 14) | 6u);
@@ -1073,10 +1071,10 @@ int reclaim_flush_locked(uint32_t max_entries, uint64_t* bytes_reclaimed_out) {
   if (!g_reclaim.addr || !g_reclaim.len) return 4;  // KERN_INVALID_ARGUMENT
   if (!all_used(g_reclaim.addr, g_reclaim.size)) return 1;  // KERN_INVALID_ADDRESS
   auto* base = reinterpret_cast<uint8_t*>(g_reclaim.addr);
-  auto* head_p = base + kReclaimHeadOff;
-  auto* busy_p = base + kReclaimBusyOff;
-  auto* tail_p = base + kReclaimTailOff;
-  auto* entries = reinterpret_cast<ReclaimEntry*>(base + kReclaimHeaderSize);
+  auto* head_p = base + g_reclaim_abi.head;
+  auto* busy_p = base + g_reclaim_abi.busy;
+  auto* tail_p = base + g_reclaim_abi.tail;
+  auto* entries = reinterpret_cast<ReclaimEntry*>(base + g_reclaim_abi.entries);
 
   uint64_t total_bytes = 0;
   uint32_t done = 0;
@@ -1172,12 +1170,15 @@ int reclaim_flush_locked(uint32_t max_entries, uint64_t* bytes_reclaimed_out) {
 
 }  // namespace
 
+void set_reclaim_abi(const ReclaimAbi& abi) { g_reclaim_abi = abi; }
+const ReclaimAbi& reclaim_abi() { return g_reclaim_abi; }
+
 int reclaim_allocate(uint32_t len, uint32_t max_len, uint64_t* addr_out,
                      uint64_t* timestamp_out) {
   if (!len || !max_len || max_len < len) return 4;  // KERN_INVALID_ARGUMENT
-  constexpr uint64_t kMaxCap = (kReclaimMaxBufferSize - kReclaimHeaderSize) / kReclaimEntrySize;
-  if (max_len > kMaxCap) return 3;  // KERN_NO_SPACE
-  uint64_t bytes = round_up(kReclaimHeaderSize + static_cast<uint64_t>(max_len) * kReclaimEntrySize);
+  const uint64_t max_cap = (kReclaimMaxBufferSize - g_reclaim_abi.entries) / kReclaimEntrySize;
+  if (max_len > max_cap) return 3;  // KERN_NO_SPACE
+  uint64_t bytes = round_up(g_reclaim_abi.entries + static_cast<uint64_t>(max_len) * kReclaimEntrySize);
   if (!bytes || bytes > kReclaimMaxBufferSize) return 3;  // KERN_NO_SPACE
   ReclaimGuard g;
   if (g_reclaim.addr) return kReclaimResourceShortage;
@@ -1206,7 +1207,7 @@ int reclaim_resize(uint32_t new_len, uint64_t* bytes_reclaimed_out,
   ReclaimGuard g;
   if (!g_reclaim.addr) return 16;  // KERN_INVALID_TASK
   if (new_len > g_reclaim.max_len) return 3;  // KERN_NO_SPACE
-  uint64_t new_size = round_up(kReclaimHeaderSize + static_cast<uint64_t>(new_len) * kReclaimEntrySize);
+  uint64_t new_size = round_up(g_reclaim_abi.entries + static_cast<uint64_t>(new_len) * kReclaimEntrySize);
   if (!new_size || new_size > g_reclaim.size) return 3;  // KERN_NO_SPACE
   int kr = reclaim_flush_locked(UINT32_MAX, bytes_reclaimed_out);
   if (kr) return kr;

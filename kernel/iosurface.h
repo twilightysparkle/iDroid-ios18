@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include "guest_abi.h"
+
 namespace idroid::iosurface {
 
 struct Plane {
@@ -47,9 +49,12 @@ bool layout(Props& p);
 // surface's shared state page. Puts those of `changed` (IOSurface.framework's mask) from `from`,
 // which has the first `have` bytes of them, into the ones at `at`; with no `from` takes them away,
 // which leaves zeros.
-constexpr uint64_t kBulkAttachments = 0x84;
+constexpr uint64_t kBulkAttachments = kAbi27.surface.bulk_size;  // iOS 27's; iOS 18 has fewer
 void set_bulk_attachments(uint8_t* at, const uint8_t* from, uint64_t have, uint64_t changed);
 
+// The layout of the root's release (method 27's argument, the state page): main sets it, before
+// the first fork.
+void set_abi(const SurfaceAbi& abi);
 // Creates the shared table (first process, before any fork).
 void init();
 // Forgets this process's mappings and returns its references (exec: the address space is gone).

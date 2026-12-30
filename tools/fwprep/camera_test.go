@@ -151,6 +151,85 @@ func TestCameraInstallAndUpgrade(t *testing.T) {
 	}
 }
 
+// iOS 18 asks for Apple's camera drivers by name and takes the provider's file from the one
+// that answers. No other release gets the name or the second file.
+func TestCameraForIOS18(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		ios18   bool
+	}{{"18.6.2", true}, {"27.2.1", false}, {"", false}} {
+		root := t.TempDir()
+		for _, f := range []string{cameraProfile, "System/Library/CoreServices/SystemVersion.plist"} {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(root, f)), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writePlist(filepath.Join(root, cameraProfile), map[string]any{"AVCaptureDevices": []any{
+			map[string]any{"uniqueName": "Back Camera", "MultiStream": map[string]any{"AVCaptureSessionPresets": map[string]any{"Photo": map[string]any{}}}}}}); err != nil {
+			t.Fatal(err)
+		}
+		if tc.version != "" {
+			if err := writePlist(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"),
+				map[string]any{"ProductName": "iPhone OS", "ProductVersion": tc.version}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dir := t.TempDir()
+		tree, module, caps := filepath.Join(dir, "DeviceTree"), filepath.Join(dir, "provider"), filepath.Join(dir, "caps.json")
+		for path, b := range map[string][]byte{tree: tinyTree(), module: []byte("provider"),
+			caps: []byte(`{"Back Camera":{"width":1920,"height":1440}}`)} {
+			if err := os.WriteFile(path, b, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := installRegistry(root, tree); err != nil {
+			t.Fatal(err)
+		}
+		// The devices iOS 18 kept from an earlier profile go before each boot, its other keys stay.
+		sources := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.cameracapture.volatile.plist")
+		if err := os.MkdirAll(filepath.Dir(sources), 0755); err != nil {
+			t.Fatal(err)
+		}
+		var first []byte
+		for i := 0; i < 2; i++ {
+			if err := writePlist(sources, map[string]any{"CaptureSourceInfo": map[string]any{"Sources": []any{}}, "Kept": true}); err != nil {
+				t.Fatal(err)
+			}
+			if err := cameraCmd([]string{root, module, caps}); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(sources)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var kept map[string]any
+			if _, err := plist.Unmarshal(raw, &kept); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := kept["CaptureSourceInfo"]; ok == tc.ios18 || kept["Kept"] != true {
+				t.Fatalf("%q: kept camera devices: %v", tc.version, kept)
+			}
+			registry, err := os.ReadFile(filepath.Join(root, registryDir, registryFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(registry, []byte("AppleH16CamIn")) != tc.ios18 || !bytes.Contains(registry, []byte("AppleCamera")) {
+				t.Fatalf("%q: wrong camera service", tc.version)
+			}
+			if i == 1 && !bytes.Equal(first, registry) {
+				t.Fatalf("%q: second boot changed the registry", tc.version)
+			}
+			first = registry
+		}
+		for name, want := range map[string]bool{"ISP": true, "H16ISP": tc.ios18} {
+			b, err := os.ReadFile(filepath.Join(root, "System/Library/MediaCapture", name+".mediacapture"))
+			if (err == nil) != want || want && string(b) != "provider" {
+				t.Fatalf("%q: %s.mediacapture = %q, error %v", tc.version, name, b, err)
+			}
+		}
+	}
+}
+
 func TestCameraUltraWide(t *testing.T) {
 	presets := func() map[string]any {
 		return map[string]any{"AVCaptureSessionPresets": map[string]any{"Common": map[string]any{}, "Photo": map[string]any{}}}

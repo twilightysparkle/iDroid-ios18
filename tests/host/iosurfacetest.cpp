@@ -1208,6 +1208,39 @@ int main() {
             "hold() tells the Y'CbCr matrix the surface names");
       check(take(id + 1, 0x4000) != 0, "there is none to take from a surface that does not exist");
 
+      // iOS 18: a shorter argument, the attachments 4 bytes earlier, and 18 fields, not 22.
+      {
+        const SurfaceAbi& abi = kAbi18.surface;
+        iosurface::set_abi(abi);
+        auto* page = reinterpret_cast<uint8_t*>(state);
+        const auto* at18 = page + 0x30;
+        auto set18 = [&](uint8_t value, uint64_t changed, uint64_t have = 0x74, size_t size = 0x90) {
+          std::string arg(0x90, '\0');
+          memset(arg.data(), value, 0x74);
+          memcpy(arg.data() + 0x78, &have, 8);
+          memcpy(arg.data() + 0x80, &changed, 8);
+          memcpy(arg.data() + 0x88, &id, 4);
+          arg.resize(size);
+          return iosurface::method(27, {}, arg, nullptr, out, none);
+        };
+        std::vector<uint8_t> before(page, page + 0x100);
+        auto outside = [&] {  // the state page around the attachments is as it was
+          return !memcmp(page, before.data(), 0x28) && !memcmp(page + 0x30 + 0x74, before.data() + 0x30 + 0x74, 0x40);
+        };
+        check(set18(7, ~0ull) == 0 && at18[0] == 7 && at18[58] == 7 && at18[100] == 7 && at18[115] == 7,
+              "iOS 18: attachments are at 0x30 of the state page");
+        check(at18[102] == 0 && at18[103] == 0 && outside(), "iOS 18: no field of iOS 27's is written");
+        check(matrix() == 7, "iOS 18: hold() tells the matrix");
+        check(set18(1, 1, 0x75) != 0, "iOS 18: more bytes than there are is refused");
+        check(set18(1, 1, 0x74, 0x8f) != 0, "iOS 18: an argument cut short is refused");
+        const uint64_t t8[6] = {id, 0};
+        check(iosurface::trap(8, t8) == 0 && at18[58] == 0 && at18[60] == 0 && at18[61] == 7 && at18[57] == 7,
+              "iOS 18: trap 8 clears the colour tags alone");
+        check(take(id, ~0ull) == 0 && at18[0] == 0 && at18[115] == 0 && outside(), "iOS 18: all of them taken away");
+        iosurface::set_abi(kAbi27.surface);
+        check(set18(1, 1) != 0, "iOS 27 refuses iOS 18's argument");
+      }
+
       // Trap 8 (remove bridged values) clears the CoreVideo color tags (bytes 58..60, mask 0xe0)
       // while leaving neighboring bulk fields (56, 61..63, 92..99, 100) intact.
       {

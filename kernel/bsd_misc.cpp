@@ -69,7 +69,6 @@ struct PersonaTable {
   uint8_t info[64][348];  // struct kpersona_info
 };
 PersonaTable* g_personas;
-using proc::kSystemPersona;
 
 // Audit sessions (Security.framework SessionCreate/SessionGetInfo, libbsm audit_get/set_sflags,
 // logind, securityd). Shared across processes so A_GETSINFO_ADDR / A_GETSFLAGS / A_SETSFLAGS
@@ -165,40 +164,13 @@ bool copy_out_audit_addr(const AuditSession& s, uint64_t dst, size_t len) {
   return true;
 }
 
-void persona_fill(uint8_t* info, uint32_t id, int32_t type, uint32_t uid, const char* name) {
-  memset(info, 0, 348);
-  uint32_t v = 2;  // PERSONA_INFO_V2
-  memcpy(info, &v, 4);
-  memcpy(info + 4, &id, 4);
-  memcpy(info + 8, &type, 4);
-  memcpy(info + 12, &uid, 4);   // gid
-  memcpy(info + 84, &uid, 4);   // gmuid
-  snprintf(reinterpret_cast<char*>(info + 88), 256, "%s", name);
-  memcpy(info + 344, &uid, 4);  // uid
-}
-
 PersonaTable* personas() {
   if (!g_personas) {
     g_personas = static_cast<PersonaTable*>(proc::shared_slot("personas", sizeof(PersonaTable)));
-    // What a set-up device has before anything asks: the mobile user's personal persona
-    // (every process runs in it here) and the system proxy persona launchd looks up.
     shm::Hold h(g_personas->lock);
-    // tvOS usermanagerd registers all personas itself, including the system one.
-    if (g_personas->n == 0 && !identity::tv()) {
-      // usermanagerd derives uid 501's personal persona unique string as this UUID and skips
-      // kpersona_palloc when id 1000 already exists; containermanagerd validates queries by it.
-      persona_fill(g_personas->info[0], 1000, 5 /*PERSONA_DEFAULT*/, 501,
-                   "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5");
-      persona_fill(g_personas->info[1], kPresetProxyPersona, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
-      g_personas->n = 2;
-      g_personas->next_id = 2;
-      // A watch's launchd spawns nothing into a persona, and its daemons still ask for the
-      // caller's (containermanagerd refuses a client without one): there every process is
-      // in the kernel's system persona unless it was put in another.
-      if (identity::watch()) {
-        persona_fill(g_personas->info[2], kSystemPersona, 4 /*PERSONA_SYSTEM*/, 0, "system");
-        g_personas->n = 3;
-      }
+    if (g_personas->n == 0) {
+      g_personas->n = preset_personas(g_personas->info, identity::ios18(), identity::tv(), identity::watch());
+      if (g_personas->n) g_personas->next_id = 2;
     }
   }
   return g_personas;

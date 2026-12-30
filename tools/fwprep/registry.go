@@ -1352,8 +1352,39 @@ func writeRegistry(root, dir string, dt *dtNode, keepTree []byte) error {
 		reg = buildMacRegistryWithIdentity(dt, devID)
 	} else {
 		reg = buildRegistryWithIdentity(dt, false, devID)
+		if productMajor(root) == "18" {
+			registryForIOS18(reg)
+		}
 	}
 	return writeRegistryAndStamp(dir, nodeValue(reg), stampFor(dt))
+}
+
+// registryForIOS18 makes the registry what iOS 18's drivers would have made of the tree.
+// Its CoreBrightness (DisplayCreateWithCapabilitiesAndID) reads three currents from the
+// backlight's calibration without a look at whether they are there: backboardd crashes at
+// startup on the first that is not. An OLED panel's tree has none, so they are the panel's
+// nits at the calibration's own scale, milliAmps2NitsScaleFactor, which is 1.
+func registryForIOS18(n *regNode) {
+	if n.name == "Root" {
+		n.props.set("IOKitBuildVersion", vStr("Darwin Kernel Version 24.6.0"))
+	}
+	if n.class == "AppleARMBacklight" {
+		v, _ := n.props.get("backlight-calibration-parameters")
+		if cal, ok := v.(vDict); ok {
+			most, _ := cal.get("lMaxPanel")
+			mid, _ := cal.get("lMidPanel")
+			for _, p := range []kv{{"current-for-max-backlight", most}, {"current-for-mid-backlight", mid},
+				{"hardware-max-current-limit", most}} {
+				if had, _ := cal.get(p.k); had == nil {
+					cal.set(p.k, p.v)
+				}
+			}
+			n.props.set("backlight-calibration-parameters", cal)
+		}
+	}
+	for _, c := range n.children {
+		registryForIOS18(c)
+	}
 }
 
 func writeRegistryAndStamp(dir string, v value, stamp string) error {

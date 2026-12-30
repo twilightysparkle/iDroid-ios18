@@ -290,10 +290,35 @@ static void test_bgra_output(bool native) {
   stream_dispose(stream);
 }
 
+// iOS 18 sets each output's handler in a dictionary of its own.
+static void test_handlers_alone(bool alone) {
+  init_stream();
+  CFTypeRef stream = CFSTR("handlers-alone");
+  handlersComeAlone = alone;
+  FrameHandler nothing = ^(CVPixelBufferRef image, CMTime pts) {};
+  id handler = @{@"PixelBufferHandler": [[nothing copy] autorelease]};
+  for (NSString *name in @[@"PrimaryScaler", @"SecondaryScaler", @"StillImage", @"Raw"])
+    assert(!set(stream, CFSTR("VideoOutputHandlers"), (CFTypeRef)@{name: handler}));
+  set(stream, CFSTR("VideoOutputConfigurations"),
+      (CFTypeRef)@{@"PrimaryScaler": configuration(32, 16), @"StillImage": configuration(16, 16)});
+  set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)@{@"PrimaryScaler": @YES, @"StillImage": @YES});
+  bool still;
+  assert(stream_outputs(state.properties, &still, true).count == (alone ? 2 : 0));
+  // An output's handler taken away is gone, and only that one.
+  id none = @{@"PixelBufferHandler": [NSNull null]};
+  set(stream, CFSTR("VideoOutputHandlers"), (CFTypeRef)@{@"StillImage": none});
+  assert(!stream_outputs(state.properties, &still, true).count);
+  assert(stream_outputs(state.properties, &still, false).count == (alone ? 1 : 0) && !still);
+  handlersComeAlone = false;
+  stream_dispose(stream);
+}
+
 int main(void) {
   @autoreleasepool {
     test_dynamic_outputs();
     test_fps_and_flash_commands();
+    test_handlers_alone(true);
+    test_handlers_alone(false);
     test_bgra_output(true);
     test_bgra_output(false);
     test_zero_timestamps();

@@ -115,6 +115,9 @@ from the firmware, not from a switch:
 - **Identity.** `fwprep registry` writes `System/Library/Caches/idroid/identity` (model,
   board, system version, panel) beside the registry for a root that is not the phone's;
   `ikernel` answers `sysctl` and sizes the framebuffer from it, and is the phone without it.
+  An iPhone14,7 root of another iOS release than 27 has one too: `identity::abi()` picks the
+  layouts of the reclamation ring, HID events and surface attachments from its version
+  (`kernel/guest_abi.h`).
   The panel's shape reaches the app too: the GPU's host draws the guest's panel size
   (`Gpu.java` passes the identity's `panel_width`/`panel_height` as `--mode`), and
   `PanelView` lays the panel out by the size the display link's pictures carry

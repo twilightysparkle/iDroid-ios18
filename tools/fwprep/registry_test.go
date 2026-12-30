@@ -532,6 +532,69 @@ func TestBacklightControl(t *testing.T) {
 	}
 }
 
+// iOS 18's CoreBrightness takes three currents from the backlight's calibration without a
+// look at whether they are there. iOS 27's registry stays as it is.
+func TestIOS18BacklightCurrents(t *testing.T) {
+	node := func(name string, p ...dtProp) *dtNode {
+		return &dtNode{props: append([]dtProp{{name: "name", value: []byte(name + "\x00")}}, p...)}
+	}
+	tree := node("device-tree", dtProp{name: "model", value: []byte("iPhone14,7\x00")})
+	tree.children = []*dtNode{node("backlight", dtProp{name: "backlight-marketing-table", value: u32(1)},
+		dtProp{name: "LmaxProduct", value: u32(1200 << 16)}, dtProp{name: "LmidProduct", value: u32(155 << 16)},
+		dtProp{name: "LminProduct", value: u32(2 << 16)})}
+	var find func(n *regNode) *regNode
+	find = func(n *regNode) *regNode {
+		if n.class == "AppleARMBacklight" {
+			return n
+		}
+		for _, c := range n.children {
+			if f := find(c); f != nil {
+				return f
+			}
+		}
+		return nil
+	}
+	want := map[string]value{"current-for-max-backlight": vNum(1200 << 16),
+		"current-for-mid-backlight": vNum(155 << 16), "hardware-max-current-limit": vNum(1200 << 16)}
+	for _, release := range []string{"18.6.2", "27.2.1"} {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "System/Library/CoreServices"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePlist(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"),
+			map[string]any{"ProductName": "iPhone OS", "ProductVersion": release}); err != nil {
+			t.Fatal(err)
+		}
+		reg := buildRegistry(tree, false)
+		plain := serializeRegistry(nodeValue(reg))
+		if productMajor(root) == "18" {
+			registryForIOS18(reg)
+		}
+		cal, _ := find(reg).props.get("backlight-calibration-parameters")
+		for k, w := range want {
+			v, _ := cal.(vDict).get(k)
+			if release == "18.6.2" && v != w {
+				t.Errorf("iOS 18: %s = %v, want %v", k, v, w)
+			}
+			if release != "18.6.2" && v != nil {
+				t.Errorf("iOS 27: unexpected %s", k)
+			}
+		}
+		// The same bytes as writeRegistry's, and iOS 27's as they were.
+		dir := t.TempDir()
+		if err := writeRegistry(root, dir, tree, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, registryFile))
+		if err != nil || !bytes.Equal(got, serializeRegistry(nodeValue(reg))) {
+			t.Errorf("iOS %s: writeRegistry differs (%v)", release, err)
+		}
+		if same := bytes.Equal(got, plain); same != (release != "18.6.2") {
+			t.Errorf("iOS %s: registry unchanged = %v", release, same)
+		}
+	}
+}
+
 // buildMacRegistry seeds housing-color and an empty syscfg-v2-data header on /chosen so
 // libMobileGestalt does not wait 5 seconds per AppKit launch for AppleDiagnosticDataAccessReadOnly.
 func TestMacChosenSysCfgAndHousingColor(t *testing.T) {

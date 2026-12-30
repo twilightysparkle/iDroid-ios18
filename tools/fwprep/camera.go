@@ -120,6 +120,17 @@ func cameraCmd(args []string) error {
 	if err = writeCameraFile(target, module); err != nil {
 		return err
 	}
+	ios18 := productMajor(root) == "18"
+	if ios18 {
+		if err = writeCameraFile(filepath.Join(filepath.Dir(target), "H16ISP.mediacapture"), module); err != nil {
+			return err
+		}
+	}
+	if ios18 {
+		if err = forgetCaptureSources(root); err != nil {
+			return err
+		}
+	}
 	if err = writeCameraFile(path, profile); err != nil {
 		return err
 	}
@@ -142,7 +153,7 @@ func cameraCmd(args []string) error {
 			return err
 		}
 	}
-	return publishCameraServices(filepath.Join(root, registryDir, registryFile))
+	return publishCameraServices(filepath.Join(root, registryDir, registryFile), ios18)
 }
 
 func configureCameraProfile(source []byte, lenses map[string]cameraLens, withMic bool) ([]byte, error) {
@@ -349,6 +360,33 @@ func defaultCameraEncoding(root string) error {
 	return seedCameraPreference(root, "com.apple.camera.plist", "CAMUserPreferenceCaptureEncodingBehavior", 1)
 }
 
+// iOS 18's cameracaptured keeps the devices it read from the profile in a preference, and reads
+// that instead from then on: the lenses and the microphone would stay the first boot's. Without
+// it, it reads the profile again.
+func forgetCaptureSources(root string) error {
+	path := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.cameracapture.volatile.plist")
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	prefs := map[string]any{}
+	if _, err = plist.Unmarshal(raw, &prefs); err != nil {
+		return os.Remove(path)
+	}
+	if _, ok := prefs["CaptureSourceInfo"]; !ok {
+		return nil
+	}
+	delete(prefs, "CaptureSourceInfo")
+	out, err := plist.Marshal(prefs, plist.BinaryFormat)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, out)
+}
+
 func seedCameraPreference(root, file, key string, value any) error {
 	path := filepath.Join(root, "private/var/mobile/Library/Preferences", file)
 	prefs := map[string]any{}
@@ -379,7 +417,18 @@ func seedCameraPreference(root, file, key string, value any) error {
 	return writeFileAtomic(path, out)
 }
 
-func publishCameraServices(path string) error {
+// cameraServiceForIOS18 has the camera answer to a name iOS 18 knows too. Its CMCapture asks
+// for the driver of each generation of Apple's camera hardware (AppleH16CamIn and older), and
+// takes the provider's file and function from the name that answers: H16ISP.mediacapture and
+// H16ISPCaptureDeviceCreate. An iPhone14,7's own is H13, which is in the shared cache and
+// would be loaded in place of ours.
+func cameraServiceForIOS18(s *regNode) {
+	if s.class == "AppleCamera" {
+		s.chain = cat(base, "AppleH16CamIn", s.class)
+	}
+}
+
+func publishCameraServices(path string, ios18 bool) error {
 	tree, err := readRegistry(path)
 	if err != nil {
 		return err
@@ -393,6 +442,9 @@ func publishCameraServices(path string) error {
 		}
 		ids := &ids{maxRegistryID(tree) + 1}
 		for _, s := range cameraServices(ids) {
+			if ios18 {
+				cameraServiceForIOS18(s)
+			}
 			idx := -1
 			for i, entry := range services {
 				node, _, _ := registryNodes(entry)

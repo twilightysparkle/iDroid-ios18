@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Host test of the persona a received voucher has for its receiver (kernel/persona.h). Not
+// Host test of the personas made at start and the one a received voucher has for its
+// receiver (kernel/persona.h). Not
 // covered: the table's lock and the voucher itself, which msgtest replaces.
 //   scripts/test-host.sh
 #include <cstdint>
@@ -32,7 +33,33 @@ static void check(uint32_t own, uint32_t sent, uint32_t want, const char* what) 
   }
 }
 
+static void check_presets(const char* what, bool ios18, bool tv, bool watch, const uint32_t (&want)[3]) {
+  uint8_t made[4][348];
+  const int got = idroid::preset_personas(made, ios18, tv, watch);
+  int count = 0;
+  while (count < 3 && want[count]) ++count;
+  bool same = got == count;
+  for (int i = 0; same && i < got; ++i) {
+    uint32_t id;
+    memcpy(&id, made[i] + 4, 4);
+    same = id == want[i];
+    if (id == 1000)
+      same = same && !strcmp(reinterpret_cast<const char*>(made[i] + 88), "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5");
+  }
+  if (!same) {
+    fprintf(stderr, "FAIL %s: %d personas made, or the wrong ones\n", what, got);
+    ++failures;
+  } else {
+    printf("ok %s\n", what);
+  }
+}
+
 int main() {
+  check_presets("a phone starts with its user's persona and the proxy", false, false, false, {1000, 1001, 0});
+  check_presets("iOS 18 registers its user's persona itself", true, false, false, {1001, 0, 0});
+  check_presets("a TV registers all of them", false, true, false, {0, 0, 0});
+  check_presets("a watch has the system persona too", false, false, true, {1000, 1001, 99});
+
   constexpr uint32_t kNone = 0xffffffffu, kNoUid = 0xffffff9bu;
   // This kernel's two, then the ones launchd makes on an iPhone.
   add(1000, 5 /*DEFAULT*/, 501);

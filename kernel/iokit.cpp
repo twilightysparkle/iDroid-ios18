@@ -46,6 +46,7 @@
 #include "frame_phase.h"
 #include "gen/island_phones.inc"
 #include "gpu.h"
+#include "hid_events.h"
 #include "home_cores.h"
 #include "hostlink.h"
 #include "iokit_package.h"
@@ -73,6 +74,7 @@ uint32_t g_panel_width = 0;
 uint32_t g_panel_height = 0;
 uint32_t g_panel_ppi = 0;
 int g_touch_rotate = 0;
+bool g_hid_doubles = true;
 int g_glass_lead_us = -1;
 bool g_frame_pace = true;
 bool g_adaptive_phase = false;
@@ -170,6 +172,23 @@ inline const Value* Value::get(const char* key) const {
   for (const auto& kv : dict)
     if (kv.first == key) return &kv.second;
   return nullptr;
+}
+
+// What XNU answers for the property "IORegistryEntryPropertyKeys" of an entry: the names of its
+// properties (IORegistryEntry::copyPropertyKeys). iOS 18's MobileGestalt lists chosen's before it
+// reads the fuse state there, and takes every one of them for 0 without the list: mobileactivationd
+// then wants an activation, and SpringBoard goes to Setup under the boot logo.
+Value property_keys(const Value& props) {
+  Value keys;
+  keys.t = Value::kArray;
+  keys.arr.reserve(props.dict.size());
+  for (const auto& kv : props.dict) {
+    Value name;
+    name.t = Value::kString;
+    name.s = kv.first;
+    keys.arr.push_back(std::move(name));
+  }
+  return keys;
 }
 
 bool equal(const Value& a, const Value& b) {
@@ -3981,22 +4000,11 @@ void hid_enqueue(HidService& d, const void* data, uint32_t size) {
   data_queue_put(d.queue, kHidQueueSize, d.notify_port, data, size);  // full: the event is lost
 }
 
-struct HidEventHeader {
-  uint64_t timestamp, sender;
-  uint32_t options, attribute_length, event_count;
-} __attribute__((packed));
-
-struct HidDigitizerEventData {  // IOHIDDigitizerEventData, 160 bytes
-  uint32_t size, type, options;
-  uint8_t depth, reserved[3];
-  double x, y, z;  // 0..1 across the surface
-  uint32_t transducer_index, transducer_type, identity, event_mask, child_event_mask, button_mask;
-  double tip_pressure, barrel_pressure, twist;
-  uint32_t orientation_type, pad;
-  double quality, density, irregularity, major_radius, minor_radius, accuracy;
-  uint32_t generation, will_update_mask, did_update_mask, pad2;
-};
-static_assert(sizeof(HidDigitizerEventData) == 160);
+// The same for an entry with digitizer or pointer events, which the root's release may want in
+// fixed point (hid_events.h): it is then rewritten in place. Lock held.
+void hid_enqueue_events(HidService& d, void* data, uint32_t size) {
+  hid_enqueue(d, data, g_hid_doubles ? size : hid_events_to_fixed(data, size));
+}
 
 struct HidKeyboardEventData {  // IOHIDKeyboardEventData, 32 bytes
   uint32_t size, type, options;
@@ -4005,14 +4013,6 @@ struct HidKeyboardEventData {  // IOHIDKeyboardEventData, 32 bytes
   uint32_t down, flags, press_count;
 };
 static_assert(sizeof(HidKeyboardEventData) == 32);
-
-struct HidPointerEventData {  // IOHIDPointerEventData, 48 bytes
-  uint32_t size, type, options;
-  uint8_t depth, reserved[3];
-  double x, y, z;
-  uint32_t button_mask, pad;
-};
-static_assert(sizeof(HidPointerEventData) == 48);
 
 // IOHIDEventCreateButtonEvent serialized by IOHIDEventCreateData on macOS 26B131.
 struct HidButtonEventData {
@@ -4135,7 +4135,7 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   q[0].h = head;
   q[0].e = hand;
   for (uint32_t k = 0; k < n; ++k) q[k].h.event_count = n;
-  hid_enqueue(d, q, n * static_cast<uint32_t>(sizeof(Element)));
+  hid_enqueue_events(d, q, n * static_cast<uint32_t>(sizeof(Element)));
 }
 
 // Apple Pencil stylus digitizer event (transducer_type = 0, orientation_type = 1 Polar).
@@ -4265,7 +4265,7 @@ void stylus_from_host(HidService& d, uint32_t phase, uint32_t flags, float x, fl
   q[1].h = head;
   q[1].h.options = tip.options;
   q[1].e = tip;
-  hid_enqueue(d, q, sizeof q);
+  hid_enqueue_events(d, q, sizeof q);
 }
 
 // A button is a key of the consumer page (0x30 power: the side button, 0xE9 and 0xEA
@@ -5059,7 +5059,7 @@ void pointer_event(HidService& d, uint32_t previous, uint32_t buttons, double x,
     q.children[q.h.event_count - 1] = b;
     ++q.h.event_count;
   }
-  hid_enqueue(d, &q, sizeof q.h + sizeof q.e + (q.h.event_count - 1) * sizeof q.children[0]);
+  hid_enqueue_events(d, &q, sizeof q.h + sizeof q.e + (q.h.event_count - 1) * sizeof q.children[0]);
 }
 
 void mouse_report(ButtonSlot& m, uint32_t buttons, float dx, float dy, float sx, float sy, uint64_t ns) {
@@ -5076,6 +5076,7 @@ void mouse_report(ButtonSlot& m, uint32_t buttons, float dx, float dy, float sx,
 // reserving space for a disconnect even if the reader stops immediately. One
 // extra entry covers the unused tail when the circular queue wraps. The reader
 // can only increase our free space while g_hid_lock excludes other producers.
+// The sizes are iOS 27's; fixed-point events are smaller.
 bool report_fits(const HidService& d) {
   if (!d.queue || !d.notify_port) return false;
   uint32_t head = __atomic_load_n(d.queue + 1, __ATOMIC_ACQUIRE);
@@ -5529,7 +5530,7 @@ void pointer_from_host(HidService& d, double dx, double dy, uint64_t time_ns, bo
     q.children[i].h = q.h;
     q.children[i].h.options = kHidOptAbsolute;
   }
-  hid_enqueue(d, &q, sizeof q.h + sizeof q.e + n * sizeof(Child));
+  hid_enqueue_events(d, &q, sizeof q.h + sizeof q.e + n * sizeof(Child));
 }
 
 // User devices and the event system live in different guest processes. Deliver reports
@@ -6842,7 +6843,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       const Value* v = node_properties(node, snapshot, &object_generation,
                                        nm == "PerformanceStatistics")
                            .get(nm.c_str());
-      if (options & 2) {
+      Value keys;
+      if (identity::ios18() && nm == "IORegistryEntryPropertyKeys") {
+        keys = property_keys(node_properties(node, snapshot, nullptr, false));
+        v = &keys;
+      } else if (options & 2) {
         for (int c = g_nodes[node].parent; c >= 0 && !v; c = g_nodes[c].parent)
           v = node_properties(c, snapshot, nullptr, nm == "PerformanceStatistics").get(nm.c_str());
       } else if (options & 1) {

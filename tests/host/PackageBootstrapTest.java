@@ -573,7 +573,7 @@ public final class PackageBootstrapTest {
                     + "Version: 1.22.0\n"
                     + "Status: install ok installed\n";
             Files.write(statusFile.toPath(), procursusStatus.getBytes(StandardCharsets.UTF_8));
-            PackageBootstrap.ensureVirtualPackages(statusFile);
+            PackageBootstrap.ensureVirtualPackages(statusFile, "27.2.1");
             String heldStatus = new String(PackageBootstrap.readAll(statusFile), StandardCharsets.UTF_8);
             check(heldStatus.contains("Package: launchctl-extra\nVersion: 1.0\nStatus: install ok installed\n"),
                     "launchctl-extra stanza stays untouched");
@@ -586,10 +586,26 @@ public final class PackageBootstrapTest {
             // Idempotency: re-running must not rewrite an already-held status file.
             check(statusFile.setLastModified(1_000_000_000_000L), "set stable mtime");
             long heldMtime = statusFile.lastModified();
-            PackageBootstrap.ensureVirtualPackages(statusFile);
+            PackageBootstrap.ensureVirtualPackages(statusFile, "27.2.1");
             check(statusFile.lastModified() == heldMtime
                     && heldStatus.equals(new String(PackageBootstrap.readAll(statusFile), StandardCharsets.UTF_8)),
                     "ensureVirtualPackages is idempotent for already-held launchctl");
+
+            // The virtual firmware packages have the release of the root they are in: iOS 18's
+            // beside iOS 27's, and iOS 27's where the root does not say.
+            File oldRoot = tmp.resolve("ios18-root").toFile();
+            check("27.2.1".equals(PackageBootstrap.systemVersion(oldRoot)), "release of a root without a SystemVersion.plist");
+            File versionPlist = new File(oldRoot, "System/Library/CoreServices/SystemVersion.plist");
+            check(versionPlist.getParentFile().mkdirs(), "ios18 root");
+            Files.write(versionPlist.toPath(), ("<plist><dict><key>ProductName</key><string>iPhone OS</string>\n"
+                    + "<key>ProductVersion</key>\n\t<string>18.6.2</string></dict></plist>").getBytes(StandardCharsets.UTF_8));
+            String release = PackageBootstrap.systemVersion(oldRoot);
+            check("18.6.2".equals(release), "release of an iOS 18 root: " + release);
+            File oldStatus = tmp.resolve("ios18-status").toFile();
+            Files.write(oldStatus.toPath(), "Package: dpkg\nStatus: install ok installed\nVersion: 1.22.0\n".getBytes(StandardCharsets.UTF_8));
+            PackageBootstrap.ensureVirtualPackages(oldStatus, release);
+            String oldPackages = new String(PackageBootstrap.readAll(oldStatus), StandardCharsets.UTF_8);
+            check(oldPackages.contains("Version: 18.6.2\n") && !oldPackages.contains("27.2.1"), "iOS 18's virtual packages: " + oldPackages);
 
             // 7. Non-installed Status values (e.g. deinstall ok config-files) are not rewritten to hold,
             //    and a blank line terminates the launchctl stanza so a following field cannot match.
@@ -600,7 +616,7 @@ public final class PackageBootstrapTest {
                     + "Status: deinstall ok config-files\n\n"
                     + "Status: install ok installed\n";
             Files.write(deinstStatus.toPath(), deinstInput.getBytes(StandardCharsets.UTF_8));
-            PackageBootstrap.ensureVirtualPackages(deinstStatus);
+            PackageBootstrap.ensureVirtualPackages(deinstStatus, "27.2.1");
             String deinstOut = new String(PackageBootstrap.readAll(deinstStatus), StandardCharsets.UTF_8);
             check(deinstOut.contains("Package: launchctl\nVersion: 99:1.2.0-idroid\nStatus: deinstall ok config-files\n\n"
                     + "Status: install ok installed\n"),

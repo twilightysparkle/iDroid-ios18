@@ -100,6 +100,7 @@ HOST_TESTS="
   identitytest
   deviceidtest
   iokittest
+  hideventstest
   scalertest
   signtest
   sigpendingtest
@@ -320,6 +321,7 @@ if [ -x "$CXX" ]; then
   link_test identitytest   tests/host/identitytest.cpp "$OBJ/identity.o" "$OBJ/path.o" "$OBJ/darwin.o"
   link_test deviceidtest   tests/host/deviceidtest.cpp "$OBJ/device_id.o" "$OBJ/path.o" "$OBJ/darwin.o"
   link_test iokittest      tests/host/iokittest.cpp "$OBJ/iokit.o" "$OBJ/device_id.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
+  link_test hideventstest  tests/host/hideventstest.cpp
   link_test scalertest     tests/host/scalertest.cpp "$OBJ/scaler.o" "$OBJ/log.o"
   link_test signtest       tests/host/signtest.cpp
   link_test sigpendingtest tests/host/sigpendingtest.cpp
@@ -547,6 +549,10 @@ if [ "$TARGET" = local ] && [ ! -x build/host/deviceidtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     tests/host/deviceidtest.cpp kernel/device_id.cpp kernel/path.cpp kernel/darwin.cpp -o build/host/deviceidtest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/hideventstest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/hideventstest.cpp -o build/host/hideventstest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/signtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \

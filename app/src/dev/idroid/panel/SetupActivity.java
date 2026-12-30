@@ -273,8 +273,8 @@ public final class SetupActivity extends Activity {
         // words around, the checks and the firmware that follow are the chosen one's.
         TextView choose = text(body, getString(R.string.welcome_choose), 13, GREY);
         choose.setPadding(0, dp(4), 0, 0);
-        Device current = Device.current(this);
-        for (Device d : Device.listed()) deviceRow(d, d == current);
+        Firmware current = Firmware.current(this);
+        for (Firmware f : Firmware.listed()) deviceRow(f, f == current);
         // What Start leads to and under whose license (each row says how much it downloads).
         text(body, getText(R.string.welcome_note), 13, GREY);
         // Until the switch is made the app is still the device before: Start waits for it, or
@@ -282,8 +282,8 @@ public final class SetupActivity extends Activity {
         next.setEnabled(!switching);
     }
 
-    /** One device of the welcome step's choice: its system, then its name and what it costs to have. */
-    private void deviceRow(Device d, boolean chosen) {
+    /** One firmware of the welcome step's choice: its system, then its device and what it costs to have. */
+    private void deviceRow(Firmware f, boolean chosen) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(16), dp(12), dp(16), dp(12));
@@ -295,14 +295,14 @@ public final class SetupActivity extends Activity {
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         TextView name = new TextView(this);
-        name.setText(d.system + " " + d.version);
+        name.setText(f.title());
         name.setTextColor(WHITE);
         name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         name.setTypeface(Typeface.DEFAULT_BOLD);
         words.addView(name);
         TextView detail = new TextView(this);
-        detail.setText(d.name + " · " + (d.installed(this) ? getString(R.string.welcome_installed)
-                : getString(R.string.welcome_download, Setup.bytes(d.downloadTotal()))));
+        detail.setText(f.device.name + " · " + (f.installed(this) ? getString(R.string.welcome_installed)
+                : getString(R.string.welcome_download, Setup.bytes(f.downloadTotal()))));
         detail.setTextColor(GREY);
         detail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         words.addView(detail);
@@ -315,17 +315,17 @@ public final class SetupActivity extends Activity {
         row.addView(mark);
         row.setContentDescription(name.getText() + ", " + detail.getText());
         row.setSelected(chosen);
-        if (!chosen && !switching) row.setOnClickListener(v -> choose(d));
+        if (!chosen && !switching) row.setOnClickListener(v -> choose(f));
         if (switching) row.setAlpha(0.5f);
         body.addView(row, wrap(dp(8)));
     }
 
     /**
-     * Makes the app the device chosen on the welcome step, as Settings does: the guide goes
+     * Makes the app the firmware chosen on the welcome step, as Settings does: the guide goes
      * on for it, or, where its firmware is installed already, the app opens as it. Not while
      * a firmware is downloaded or installed: that is the current device's.
      */
-    private void choose(Device d) {
+    private void choose(Firmware f) {
         if (DownloadService.running()) {
             android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
             return;
@@ -335,7 +335,7 @@ public final class SetupActivity extends Activity {
         render();  // Start and the rows wait
         final android.content.Context app = getApplicationContext();
         new Thread(() -> {
-            Kernel.switchTo(app, d);
+            Kernel.switchTo(app, f);
             runOnUiThread(() -> {
                 switching = false;
                 if (isFinishing() || isDestroyed()) return;
@@ -772,13 +772,13 @@ public final class SetupActivity extends Activity {
     private void offerCleanup() {
         shownStaging = hasStaging();
         if (!shownStaging) return;
-        Device device = Device.current(this);
+        Firmware firmware = Firmware.current(this);
         button(body, getString(R.string.staging_clean), v -> Dialogs.builder(this)
-                .setTitle(getString(R.string.staging_title, device.name))
+                .setTitle(getString(R.string.staging_title, firmware.device.name))
                 .setMessage(words(getText(R.string.staging_detail)))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.staging_clean, (dialog, which) -> {
-                    if (device == Device.current(this) && hasStaging()) DownloadService.clean(this, device);
+                    if (firmware == Firmware.current(this) && hasStaging()) DownloadService.clean(this, firmware);
                     render();  // show the pending request immediately, before the service starts
                 }).show());
     }
@@ -805,8 +805,9 @@ public final class SetupActivity extends Activity {
         }
         next.setEnabled(false);
         String total = Setup.bytes(FirmwareDownload.total(this));
-        Device device = Device.current(this);
-        text(body, getString(R.string.firmware_body, device.version, device.build, device.name, total, device.system), 16, WHITE);
+        Firmware firmware = Firmware.current(this);
+        text(body, getString(R.string.firmware_body, firmware.version, firmware.build, firmware.device.name, total,
+                firmware.device.system), 16, WHITE);
         offerCleanup();
         if (DownloadService.localRunning()) {
             text(body, getString(R.string.local_install), 15, WHITE);

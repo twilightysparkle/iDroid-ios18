@@ -175,3 +175,49 @@ func TestWriteIdentityPropertyStrings(t *testing.T) {
 		t.Errorf("identity %q, want %q", lines, want)
 	}
 }
+
+// The phone's root has an identity only where its system is not the one ikernel answers as by
+// default, and the file goes when the root becomes iOS 27's again.
+func TestWriteIdentityPhoneRelease(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, registryDir)
+	coreServices := filepath.Join(root, "System/Library/CoreServices")
+	for _, d := range []string{dir, coreServices} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dt := identityTree(map[string]string{"model": phoneModel, "compatible": "D27AP", "target-type": "D27"})
+	phone := []string{"machine=iPhone14,7", "board=D27AP", "target_type=D27"}
+	for _, c := range []struct {
+		version, build string
+		want           []string // nil: no file
+	}{
+		{"18.6.2", "22G100", append(phone[:3:3], "os_version=18.6.2", "os_build=22G100", "os_release=24.6.0",
+			"kern_version=Darwin Kernel Version 24.6.0: Tue Jul 15 21:54:59 PDT 2025; root:xnu-11417.140.69~16/RELEASE_ARM64_T8110")},
+		{"27.2.1", "24B156", nil},
+		// A release whose kernel is not on record is still not taken for iOS 27.
+		{"18.5", "22F76", append(phone[:3:3], "os_version=18.5", "os_build=22F76")},
+		{"27.0", "24A335", nil},
+	} {
+		text := `<plist version="1.0"><dict><key>ProductVersion</key><string>` + c.version +
+			`</string><key>ProductBuildVersion</key><string>` + c.build + `</string></dict></plist>`
+		if err := os.WriteFile(filepath.Join(coreServices, "SystemVersion.plist"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeIdentity(dir, dt); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, identityFile))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		want := ""
+		if c.want != nil {
+			want = strings.Join(c.want, "\n") + "\n"
+		}
+		if string(b) != want || (err != nil) != (c.want == nil) {
+			t.Errorf("%s: identity %q (%v), want %q", c.version, b, err, want)
+		}
+	}
+}

@@ -13,7 +13,8 @@ import (
 
 // The device ikernel answers as (kernel/identity.h), where the root's firmware is not the
 // phone's: the device tree's model, board and target type, the system version of the root,
-// and the panel. A phone's root has no such file, and ikernel answers as it always has.
+// and the panel. The root of an iPhone14,7 on iOS 27 has no such file, and ikernel answers as it
+// always has; one on another release has it, or it would be taken for iOS 27's.
 const identityFile = "identity"
 
 const phoneModel = "iPhone14,7"
@@ -32,13 +33,38 @@ var panels = map[string][3]int{
 	"iPad14,1": {1488, 2266, 326}, "iPad14,2": {1488, 2266, 326},
 }
 
+// The kernel of a release that is not the one ikernel names by default, by the root's build:
+// kern.osrelease and kern.version, as its kernelcache has them.
+var kernels = map[string][2]string{
+	"22G100": {"24.6.0", "Darwin Kernel Version 24.6.0: Tue Jul 15 21:54:59 PDT 2025; root:xnu-11417.140.69~16/RELEASE_ARM64_T8110"}, // iOS 18.6.2
+}
+
+type systemVersion struct {
+	ProductVersion      string
+	ProductBuildVersion string
+}
+
+// readSystemVersion is the root's SystemVersion.plist, or nothing where it cannot be read.
+func readSystemVersion(root string) (sv systemVersion) {
+	b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"))
+	if err != nil {
+		return systemVersion{}
+	}
+	if _, err := plist.Unmarshal(b, &sv); err != nil {
+		return systemVersion{}
+	}
+	return sv
+}
+
 // writeIdentity writes or removes the identity beside the registry in dir, which is
 // System/Library/Caches/idroid of a root (or of a directory with nothing else in it).
 func writeIdentity(dir string, dt *dtNode) error {
 	path := filepath.Join(dir, identityFile)
 	m, _ := dt.prop("model")
 	model := cstr(m)
-	if model == "" || model == phoneModel {
+	sv := readSystemVersion(filepath.Join(dir, "../../../.."))
+	major, _, _ := strings.Cut(sv.ProductVersion, ".")
+	if model == "" || model == phoneModel && (major == "" || major == "27") {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -61,15 +87,11 @@ func writeIdentity(dir string, dt *dtNode) error {
 	if strings.HasPrefix(model, "iPad") {
 		lines = append(lines, "hostname=iPad")
 	}
-	var sv struct {
-		ProductVersion      string
-		ProductBuildVersion string
+	if sv != (systemVersion{}) {
+		lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
 	}
-	root := filepath.Join(dir, "../../../..")
-	if b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")); err == nil {
-		if _, err := plist.Unmarshal(b, &sv); err == nil {
-			lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
-		}
+	if k, ok := kernels[sv.ProductBuildVersion]; ok && model == phoneModel {
+		lines = append(lines, "os_release="+k[0], "kern_version="+k[1])
 	}
 	if p, ok := panels[model]; ok {
 		lines = append(lines, fmt.Sprintf("panel_width=%d", p[0]), fmt.Sprintf("panel_height=%d", p[1]),

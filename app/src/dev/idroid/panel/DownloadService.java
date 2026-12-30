@@ -44,12 +44,12 @@ public final class DownloadService extends Service {
     static boolean cleaning() {
         return cleaning || android.os.SystemClock.uptimeMillis() < cleanupRequestedUntil;
     }
-    static void clean(Context c, Device device) {
+    static void clean(Context c, Firmware firmware) {
         if (running != null || cleaning()) return;
         cleanupRequestedUntil = android.os.SystemClock.uptimeMillis() + 2000;
         try {
             if (c.startService(new Intent(c, DownloadService.class).setAction(CLEAN)
-                    .putExtra("model", device.model)) != null) return;
+                    .putExtra("firmware", firmware.key)) != null) return;
         } catch (RuntimeException e) {
             Log.w("iDroid", "Could not request unfinished install cleanup", e);
         }
@@ -129,7 +129,7 @@ public final class DownloadService extends Service {
         new Thread(() -> {
             try {
                 if (cleanup) {
-                    int notice = clearStaging(intent.getStringExtra("model"));
+                    int notice = clearStaging(intent.getStringExtra("firmware"));
                     main.post(() -> Toast.makeText(this, notice, Toast.LENGTH_LONG).show());
                 } else if (local != null) {
                     installing = new FirmwareInstall(this, local);
@@ -177,12 +177,12 @@ public final class DownloadService extends Service {
     }
 
     // 清理和安装共用服务的任务槽。确认后设备可能已改变，须在切换锁内重新核对。
-    private int clearStaging(String model) {
+    private int clearStaging(String key) {
         synchronized (Kernel.class) {
-            Device device = Device.current(this);
-            if (!device.model.equals(model) || Kernel.hasFirmware(this)) return R.string.staging_changed;
+            Firmware firmware = Firmware.current(this);
+            if (!firmware.key.equals(key) || Kernel.hasFirmware(this)) return R.string.staging_changed;
             try {
-                FirmwareStaging.clear(device.home(this));
+                FirmwareStaging.clear(firmware.home(this));
                 return R.string.staging_cleared;
             } catch (IOException | RuntimeException e) {
                 Log.w("iDroid", "Could not clean unfinished install", e);

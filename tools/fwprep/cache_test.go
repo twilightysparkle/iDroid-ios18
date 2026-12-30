@@ -651,6 +651,116 @@ func TestPhonePatchesAreTheIPhonesAlone(t *testing.T) {
 	}
 }
 
+// iOS 18's cache gets its own patches and none of iOS 27's, whose addresses are other code there,
+// and iOS 27's gets none of iOS 18's.
+func TestPhone18CachePatches(t *testing.T) {
+	active := activePatches
+	defer func() { activePatches = active; selectNoReplaced() }()
+	pick := func(id string) (string, []uint64) {
+		t.Helper()
+		uuid, err := hex.DecodeString(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := make([]byte, 0x200)
+		copy(b, "dyld_v1  arm64e")
+		copy(b[0x58:], uuid)
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "dyld_shared_cache_arm64e"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		selectCodePatches(dir)
+		var addrs []uint64
+		for _, p := range activePatches {
+			addrs = append(addrs, p.addr)
+		}
+		return dir, addrs
+	}
+	dir, got := pick(phone18CacheUUID)
+	want := []uint64{0x18476B7C4, 0x18488CFE4, 0x1937ACBD0, 0x1937ACA8C, 0x1AA056708, 0x1847F4860, 0x1C42A7314}
+	if !slices.Equal(got, want) {
+		t.Fatalf("iOS 18: patches at %#x, want %#x", got, want)
+	}
+	_, phone := pick(phoneCacheUUID)
+	for _, a := range phone {
+		if slices.Contains(want, a) {
+			t.Errorf("iOS 27 has iOS 18's patch at %#x", a)
+		}
+	}
+	// The words that are worked out, as the assembler has them.
+	for i, words := range map[int][]uint32{
+		0: {0x14098E77},
+		4: {0xD021E200, 0x9136E000, 0x94B74EC4, 0x17FFFFEE},
+		6: {0xB42A0DE1},
+	} {
+		if !slices.Equal(phone18CodePatches[i].words, words) {
+			t.Errorf("%#x: %#08x, want %#08x", want[i], phone18CodePatches[i].words, words)
+		}
+	}
+	// Each is checked against the firmware's code, and only the window server's two are put
+	// back where there is a GPU.
+	for i, p := range phone18CodePatches {
+		if len(p.sum) != 64 {
+			t.Errorf("%#x has no sum", p.addr)
+		}
+		if p.withGPU != (i >= windowServerPatches) {
+			t.Errorf("%#x: withGPU %v", p.addr, p.withGPU)
+		}
+		b := make([]byte, 0x1100)
+		le.PutUint32(b[0x10:], 0x200)
+		le.PutUint32(b[0x14:], 1)
+		le.PutUint64(b[0x200:], p.addr&^0xFFF)
+		le.PutUint64(b[0x208:], 0x1000)
+		le.PutUint64(b[0x210:], 0x100)
+		le.PutUint32(b[0x218:], 5)
+		le.PutUint32(b[0x21C:], 5)
+		activePatches = phone18CodePatches[i : i+1]
+		before := bytes.Clone(b)
+		if _, err := applyCodePatches(b); err == nil || !bytes.Equal(b, before) {
+			t.Errorf("%#x was patched over other code: %v", p.addr, err)
+		}
+	}
+	// No overlay of iOS 27's either.
+	if err := saveCPUOverlay(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{cpuFile, cpuAppsFile, alwaysFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			t.Errorf("iOS 18's cache has %s", name)
+		}
+	}
+}
+
+func selectNoReplaced() {
+	replaced.Lock()
+	replaced.uuid, replaced.words, replaced.pending = "", map[uint64]uint32{}, nil
+	replaced.Unlock()
+}
+
+// A patch that stays with a GPU is made as any other, and what it replaced is not kept: ikernel
+// would put it back.
+func TestPatchesThatStayWithAGPU(t *testing.T) {
+	old := activePatches
+	defer func() { activePatches = old; selectNoReplaced() }()
+	activePatches = []codePatch{
+		{addr: 0x10040, words: []uint32{0xAAAAAAAA}},
+		{addr: 0x20040, withGPU: true, words: []uint32{0xBBBBBBBB, 0xCCCCCCCC}},
+	}
+	replaced.Lock()
+	replaced.uuid, replaced.words = phone18CacheUUID, map[uint64]uint32{}
+	replaced.Unlock()
+	b := patchCacheFile(0x48)
+	if n, err := applyCodePatches(b); n != 2 || err != nil {
+		t.Fatalf("made %d patches, %v, want 2", n, err)
+	}
+	if got, want := words(b, 0x1040, 0x2040, 0x2044), []uint32{0xAAAAAAAA, 0xBBBBBBBB, 0xCCCCCCCC}; !slices.Equal(got, want) {
+		t.Errorf("got %#08x, want %#08x", got, want)
+	}
+	if want := map[uint64]uint32{0x10040: 0x11111111}; !maps.Equal(replaced.words, want) {
+		t.Errorf("restore words %#x, want %#x", replaced.words, want)
+	}
+}
+
 func macIconRetryFixture(t *testing.T) (string, string, string) {
 	t.Helper()
 	root := t.TempDir()

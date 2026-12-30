@@ -18,7 +18,7 @@ if [ -n "${IPHONEOS_SDK:-}" ]; then
   }
 else
   cc() {
-    xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O2 -Wall \
+    xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min="${IOS_MIN:-27.0}" -O2 -Wall \
         -fvisibility=hidden -fno-objc-arc -fno-objc-msgsend-selector-stubs "$@"
   }
 fi

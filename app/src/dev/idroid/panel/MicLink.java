@@ -47,7 +47,7 @@ final class MicLink {
         }
         a.getSharedPreferences("panel", 0).edit().putBoolean(KEY, on).apply();
         if (Device.current(a) == Device.PHONE) {
-            prepare(a, a.getFilesDir());
+            prepare(a, Kernel.home(a));
         }
     }
 
@@ -74,7 +74,7 @@ final class MicLink {
     }
 
     private static synchronized void removePipesIfDisabled(Context c) {
-        if (!enabled(c)) removePipes(c.getFilesDir());
+        if (!enabled(c)) removePipes(Device.PHONE.home(c));
     }
 
     private static synchronized void removePipes(File home) {
@@ -106,13 +106,13 @@ final class MicLink {
     static synchronized boolean available(Context c) {
         if (Device.current(c) != Device.PHONE) return false;
         if (!enabled(c)) {
-            removePipes(c.getFilesDir());
+            removePipes(Device.PHONE.home(c));
             return false;
         }
-        if (!prepared(c.getFilesDir())) {
-            prepare(c, c.getFilesDir());
+        if (!prepared(Device.PHONE.home(c))) {
+            prepare(c, Device.PHONE.home(c));
         }
-        return prepared(c.getFilesDir());
+        return prepared(Device.PHONE.home(c));
     }
 
     void focus(boolean focused) {
@@ -137,7 +137,7 @@ final class MicLink {
 
     private FileDescriptor pipe(String name) throws Exception {
         // 宿主侧不进入客体文件系统。保持读写端以便在音频服务重启时继续等待。
-        File file = new File(panel.getFilesDir(), name);
+        File file = new File(Device.PHONE.home(panel), name);
         FileDescriptor fd = Os.open(file.getPath(), OsConstants.O_RDWR | OsConstants.O_CLOEXEC |
                 OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
         try {

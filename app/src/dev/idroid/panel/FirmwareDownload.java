@@ -36,7 +36,7 @@ import java.util.zip.ZipException;
 /**
  * The firmware, from Apple's servers: of the IPSW (a zip archive, the phone's 11.4 GB) only
  * the members iDroid uses, read with byte ranges: the System volume's image, the OS cryptex's
- * (the shared cache; a watch has none) and the device tree. Which they are is the Device's. Each goes to files/firmware/NAME.part
+ * (the shared cache; a watch has none) and the device tree. Which they are is the Firmware's. Each goes to files/firmware/NAME.part
  * in chunks of CHUNK bytes, up to the number the user chose at a time (FirmwareConnections;
  * Apple's servers give one connection only so much speed); files/firmware/NAME.part.chunks
  * says how much of each chunk is on the storage, so a download goes on from where it stopped.
@@ -47,9 +47,9 @@ import java.util.zip.ZipException;
 final class FirmwareDownload {
     private static final String TAG = "iDroid";
 
-    /** What is downloaded of the firmware of the device the app is now (Device has its members). */
+    /** What is downloaded of the firmware the app is now (Firmware has its members). */
     static long total(Context c) {
-        return Device.current(c).downloadTotal();
+        return Firmware.current(c).downloadTotal();
     }
 
     enum Phase { IDLE, CONNECTING, DOWNLOADING, WAITING, VERIFYING, PAUSED, DONE, FAILED }
@@ -70,7 +70,7 @@ final class FirmwareDownload {
     private static final long CHUNK = 32L << 20;
 
     private final Context context;
-    private final Device device;  // whose firmware this downloads
+    private final Firmware firmware;  // what this downloads
     private final int rangeConnections;
     private final int connectTimeoutMs;
     private final int readTimeoutMs;
@@ -82,16 +82,16 @@ final class FirmwareDownload {
 
     FirmwareDownload(Context c) {
         context = c.getApplicationContext();
-        device = Device.current(context);
+        firmware = Firmware.current(context);
         rangeConnections = FirmwareConnectionChooser.get(context);
         connectTimeoutMs = 20000;
         readTimeoutMs = 30000;
         deadlineNanos = 0;
     }
 
-    private FirmwareDownload(Device device, int connectTimeoutMs, int readTimeoutMs, long deadlineNanos) {
+    private FirmwareDownload(Firmware firmware, int connectTimeoutMs, int readTimeoutMs, long deadlineNanos) {
         this.context = null;
-        this.device = device;
+        this.firmware = firmware;
         this.rangeConnections = 1;
         this.connectTimeoutMs = connectTimeoutMs;
         this.readTimeoutMs = readTimeoutMs;
@@ -170,14 +170,14 @@ final class FirmwareDownload {
     }
 
     static boolean downloaded(Context c) {
-        for (String m : Device.current(c).members) if (!file(c, m).exists()) return false;
+        for (String m : Firmware.current(c).members) if (!file(c, m).exists()) return false;
         return true;
     }
 
     /** How much is on the device: what the guide shows before a download starts again. */
     static long have(Context c) {
         long n = 0;
-        for (String m : Device.current(c).members) {
+        for (String m : Firmware.current(c).members) {
             long size = sizeOf(c, m);
             n += file(c, m).exists() ? size : bytes(chunksGot(c, m, size));
         }
@@ -185,7 +185,7 @@ final class FirmwareDownload {
     }
 
     static void delete(Context c) {
-        for (String m : Device.current(c).members) deleteMember(c, m);
+        for (String m : Firmware.current(c).members) deleteMember(c, m);
         status.phase = Phase.IDLE;
         status.done = 0;
     }
@@ -204,8 +204,8 @@ final class FirmwareDownload {
     }
 
     private static long sizeOf(Context c, String member) {
-        Device d = Device.current(c);
-        for (int i = 0; i < d.members.length; i++) if (d.members[i].equals(member)) return d.sizes[i];
+        Firmware f = Firmware.current(c);
+        for (int i = 0; i < f.members.length; i++) if (f.members[i].equals(member)) return f.sizes[i];
         throw new IllegalArgumentException(member);
     }
 
@@ -323,18 +323,18 @@ final class FirmwareDownload {
 
     private List<Member> plan(String onlyMember) throws IOException {
         etag = null;
-        if (device.ota()) {
+        if (firmware.device.ota()) {
             // An encrypted Apple Archive, fetched whole. fwprep checks all of it as it reads it.
             if (!"AEA1".equals(new String(get(0, 4), StandardCharsets.US_ASCII)))
                 throw new Failed("not an encrypted Apple Archive", false);
             Member m = new Member();
-            m.name = device.members[0];
-            m.size = m.compressedSize = device.ipswSize;
+            m.name = firmware.members[0];
+            m.size = m.compressedSize = firmware.ipswSize;
             m.crc = NO_CRC;
             return Collections.singletonList(m);
         }
-        long tailFrom = FirmwareRange.tailStart(device.ipswSize, 65536);
-        byte[] tail = get(tailFrom, (int) (device.ipswSize - tailFrom));  // also takes the archive's strong ETag, if any
+        long tailFrom = FirmwareRange.tailStart(firmware.ipswSize, 65536);
+        byte[] tail = get(tailFrom, (int) (firmware.ipswSize - tailFrom));  // also takes the archive's strong ETag, if any
         ByteBuffer b = ByteBuffer.wrap(tail).order(ByteOrder.LITTLE_ENDIAN);
         int eocd = FirmwareRange.findEocd(b);
         if (eocd < 0) throw new Failed("not a zip archive", false);
@@ -351,29 +351,29 @@ final class FirmwareDownload {
             cdOffset = r.getLong(48);
         }
         if (cdSize <= 0 || cdSize > (16 << 20)) throw new Failed("central directory of " + cdSize + " bytes", false);
-        if (cdOffset < 0 || cdOffset > device.ipswSize || cdSize > device.ipswSize - cdOffset)
+        if (cdOffset < 0 || cdOffset > firmware.ipswSize || cdSize > firmware.ipswSize - cdOffset)
             throw new Failed("central directory outside archive", false);
         ByteBuffer cd = ByteBuffer.wrap(get(cdOffset, (int) cdSize)).order(ByteOrder.LITTLE_ENDIAN);
         Set<String> wanted = new HashSet<>();
         if (onlyMember == null) {
-            Collections.addAll(wanted, device.members);
+            Collections.addAll(wanted, firmware.members);
         } else {
             wanted.add(onlyMember);
         }
         List<FirmwareRange.ZipEntryInfo> entries;
         try {
-            entries = FirmwareRange.parseCentralDirectory(cd, device.ipswSize, wanted);
+            entries = FirmwareRange.parseCentralDirectory(cd, firmware.ipswSize, wanted);
         } catch (IOException e) {
             throw new Failed(e.getMessage(), false);
         }
         List<Member> plan = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (FirmwareRange.ZipEntryInfo entry : entries) {
-            for (int i = 0; i < device.members.length; i++) {
-                if (device.members[i].equals(entry.name) && (onlyMember == null || onlyMember.equals(entry.name))) {
+            for (int i = 0; i < firmware.members.length; i++) {
+                if (firmware.members[i].equals(entry.name) && (onlyMember == null || onlyMember.equals(entry.name))) {
                     if (!seen.add(entry.name))
                         throw new Failed("duplicate member " + entry.name, false);
-                    if (entry.compressedSize != device.sizes[i] || (entry.method != 0 && entry.method != 8))
+                    if (entry.compressedSize != firmware.sizes[i] || (entry.method != 0 && entry.method != 8))
                         throw new Failed(entry.name + " is not as expected", false);
                     Member m = new Member();
                     m.name = entry.name;
@@ -386,14 +386,14 @@ final class FirmwareDownload {
                 }
             }
         }
-        int expected = onlyMember == null ? device.members.length : 1;
+        int expected = onlyMember == null ? firmware.members.length : 1;
         if (plan.size() != expected) throw new Failed("the archive lacks members iDroid needs", false);
         // The smallest first: what goes wrong with the archive shows in seconds, not after gigabytes.
         java.util.Collections.sort(plan, (x, y) -> Long.compare(x.compressedSize, y.compressedSize));
         for (Member m : plan) {
             ByteBuffer h = ByteBuffer.wrap(get(m.header, 30)).order(ByteOrder.LITTLE_ENDIAN);
             try {
-                m.data = FirmwareRange.memberDataOffset(h, m.header, m.compressedSize, device.ipswSize);
+                m.data = FirmwareRange.memberDataOffset(h, m.header, m.compressedSize, firmware.ipswSize);
             } catch (IOException e) {
                 throw new Failed(e.getMessage() + ": " + m.name, false);
             }
@@ -401,8 +401,8 @@ final class FirmwareDownload {
         return plan;
     }
 
-    static FirmwareDownload forMember(Device device, int connectTimeoutMs, int readTimeoutMs, long deadlineNanos) {
-        return new FirmwareDownload(device, connectTimeoutMs, readTimeoutMs, deadlineNanos);
+    static FirmwareDownload forMember(Firmware firmware, int connectTimeoutMs, int readTimeoutMs, long deadlineNanos) {
+        return new FirmwareDownload(firmware, connectTimeoutMs, readTimeoutMs, deadlineNanos);
     }
 
     boolean isStopped() {
@@ -807,7 +807,7 @@ final class FirmwareDownload {
 
     /** Bytes `from`..`from + count - 1` of the archive. */
     private byte[] get(long from, int count) throws IOException {
-        if (from < 0 || count <= 0 || from > device.ipswSize - count)
+        if (from < 0 || count <= 0 || from > firmware.ipswSize - count)
             throw new Failed("bad archive range", false);
         HttpURLConnection c = open(from, from + count - 1);
         try (InputStream in = c.getInputStream()) {
@@ -821,13 +821,13 @@ final class FirmwareDownload {
     /** A bounded range of the archive, `from` to `to` inclusive. */
     private HttpURLConnection open(long from, long to) throws IOException {
         if (stopped) throw new Stopped();
-        if (from < 0 || to < from || to >= device.ipswSize)
+        if (from < 0 || to < from || to >= firmware.ipswSize)
             throw new Failed("bad archive range", false);
         long now = System.nanoTime();
         int connect = FirmwareRange.remainingTimeoutMs(connectTimeoutMs, deadlineNanos, now);
         int read = FirmwareRange.remainingTimeoutMs(readTimeoutMs, deadlineNanos, now);
         String rangeHeader = FirmwareRange.requestHeader(from, to);
-        HttpURLConnection c = (HttpURLConnection) new URL(device.ipswUrl).openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL(firmware.ipswUrl).openConnection();
         connections.add(c);
         if (stopped) {  // stop() ran before the connection was in the set
             connections.remove(c);
@@ -844,22 +844,22 @@ final class FirmwareDownload {
             if (code == 200) throw new Failed("the firmware on Apple's server has changed", false);
             if (code == 404 || code == 410) throw new Failed("the firmware is no longer on Apple's server (" + code + ")", false);
             if (code == 416 && !FirmwareRange.unsatisfiedSameArchive(
-                    FirmwareRange.singleContentRange(c.getHeaderFields()), device.ipswSize))
+                    FirmwareRange.singleContentRange(c.getHeaderFields()), firmware.ipswSize))
                 throw new Failed("the firmware on Apple's server is not the expected one", false);
             if (code == 501)
                 throw new Failed("HTTP 501: the server does not support this request. Try another network or a local IPSW.", false);
             if (code != 206) throw new IOException("HTTP " + code);
             Map<String, List<String>> headers = c.getHeaderFields();
             if (!FirmwareRange.sameArchive(FirmwareRange.singleContentRange(headers),
-                    device.ipswSize, from, to))
+                    firmware.ipswSize, from, to))
                 throw new Failed("the firmware on Apple's server is not the expected one", false);
             if (etag == null) etag = FirmwareRange.strongETag(headers);
             return c;
         } catch (IOException e) {
             connections.remove(c);
             c.disconnect();
-            if (code == 501 && from < 0 && device.ipswSize >= -from)
-                return open(device.ipswSize + from, device.ipswSize - 1);
+            if (code == 501 && from < 0 && firmware.ipswSize >= -from)
+                return open(firmware.ipswSize + from, firmware.ipswSize - 1);
             throw e;
         }
     }

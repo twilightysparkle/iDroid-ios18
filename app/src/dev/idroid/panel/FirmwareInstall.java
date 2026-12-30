@@ -31,11 +31,11 @@ final class FirmwareInstall {
     /**
      * The steps fwprep reports, with their weight in the whole (bytes it writes, or the
      * like): the System volume and the cryptex are what take the time. The two sizes are
-     * the firmware's (Device.installWeights).
+     * the firmware's (Firmware.installWeights).
      */
     private static final String[] STEPS = {"system", "cryptex", "cache", "registry", "data"};
-    /** The weights of the install under way, or of the last: the Device's (a watch has no cryptex step). */
-    private static volatile long[] weights = Device.PHONE.installWeights;
+    /** The weights of the install under way, or of the last: the Firmware's (a watch has no cryptex step). */
+    private static volatile long[] weights = Device.PHONE.firmwares[0].installWeights;
 
     static long total() {
         long t = 0;
@@ -102,7 +102,8 @@ final class FirmwareInstall {
     /** Runs the install to its end; returns whether the root is in place. */
     boolean run() {
         final Device device = Device.current(context);
-        final long[] WEIGHTS = weights = device.installWeights;
+        final Firmware firmware = device.firmware(context);
+        final long[] WEIGHTS = weights = firmware.installWeights;
         status.step = -1;
         status.done = 0;
         status.startedAt = System.nanoTime();
@@ -118,7 +119,7 @@ final class FirmwareInstall {
                     "-firmware", FirmwareDownload.dir(context).getPath(),
                     "-root", staging.getPath(),
                     "-ikernel", libs + "/libikernel.so",
-                    "-device", device.model))
+                    "-device", firmware.key))
                     .directory(home)
                     .redirectError(new File(home, "fwprep.log"));
             if (fd != null) {
@@ -168,7 +169,7 @@ final class FirmwareInstall {
             return true;
         } catch (IOException | InterruptedException | RuntimeException e) {
             Log.e(TAG, "firmware install failed (files/fwprep.log)", e);
-            String message = stopped ? null : integrityError(device, lastError);
+            String message = stopped ? null : integrityError(firmware, lastError);
             status.error = message != null ? message : context.getString(R.string.install_failed, e.getMessage());
             status.phase = stopped ? Phase.IDLE : Phase.FAILED;
             return false;
@@ -181,21 +182,21 @@ final class FirmwareInstall {
             process = null;
             if (socketPath != null) socketPath.delete();
             if (local != null)
-                new File(FirmwareDownload.dir(context), device.deviceTree() + ".local").delete();
+                new File(FirmwareDownload.dir(context), firmware.deviceTree() + ".local").delete();
             // fwprep starts again from an empty staging, so what it unpacked is of no use once it
             // fails: free it, or the guide's storage check counts it against the retry.
             if (status.phase != Phase.DONE) deleteTree(staging);
         }
     }
 
-    private String integrityError(Device device, String error) {
+    private String integrityError(Firmware firmware, String error) {
         if (error == null) return null;
         String[] causes = error.split(": ");
         for (int i = 0; i + 1 < causes.length; i++) {
             String cause = causes[i + 1];
             if (!(cause.startsWith("invalid ") && (cause.endsWith(" HMAC") || cause.contains(" checksum")))
                     && !cause.startsWith("integrity check failed")) continue;
-            for (String member : device.members) {
+            for (String member : firmware.members) {
                 if (!causes[i].equals(FirmwareDownload.file(context, member).getPath())) continue;
                 // fwprep labels images from a local IPSW with the same path as downloaded images.
                 if (local != null) return context.getString(R.string.install_corrupt_local);

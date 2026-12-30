@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iDroid <idroid@localhost>
+Date: Wed, 30 Dec 2026 11:26:33 -0800
+Subject: [PATCH] bundle: take an archive of one GPU's slice alone
+
+An iPhone's system holds its Metal archives thinned to its own GPU: a Mach-O
+file of the GPU's CPU type, with no fat header. newBinaryArchiveWithDescriptor:
+answered nil with "has an invalid format" for one, where Metal answers an
+archive. iOS 18's Camera puts the answer in an array unchecked and ended as it
+started (ShutterLiquid.metallib, CAMLiquidShutterRenderer).
+
+Such a file is now what a fat archive of other GPUs' slices is: an archive
+with no keys of this device's. A pipeline create that may not miss still
+misses, and Camera then compiles its shaders without the archive.
+
+Upstream-Status: Pending
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ guest/bundle/src/RgfxBinaryArchiveFile.cpp | 57 +++++++++++++++++++++-
+ guest/bundle/src/RgfxBinaryArchiveFile.hpp |  3 +-
+ guest/bundle/tests/archive_tests.mm        | 27 ++++++++++
+ 3 files changed, 84 insertions(+), 3 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxBinaryArchiveFile.cpp b/guest/bundle/src/RgfxBinaryArchiveFile.cpp
+index 63001abbb466acab86435f4d7fa31fde99894905..ca7f53317b350fe4cb73f2c0c19a546f31e63a66 100644
+--- a/guest/bundle/src/RgfxBinaryArchiveFile.cpp
++++ b/guest/bundle/src/RgfxBinaryArchiveFile.cpp
+@@ -22,6 +22,15 @@ constexpr uint32_t kMetalMagic = 0xcbfebabe;
+ constexpr uint32_t kFatMagic = 0xcafebabe;
+ constexpr size_t kMetalSliceBytes = 20;
+ 
++// One slice alone, with no fat header: a Mach-O file of a GPU's CPU type. An iPhone's system holds
++// its archives so, thinned to its own GPU (iOS 18.6.2 and 27.2.1, iPhone14,7: CameraUI's
++// ShutterLiquid.metallib and others, all of subtype 0x172).
++constexpr uint32_t kMachMagic64 = 0xfeedfacf;
++constexpr uint32_t kMetalCpuType = 0x01000013;
++constexpr size_t kMachHeaderBytes = 32;
++constexpr uint32_t kSegment64 = 0x19;
++constexpr size_t kSegment64Bytes = 72;
++
+ uint32_t be32(const uint8_t *p)
+ {
+ 	return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+@@ -67,6 +76,49 @@ bool metalArchive(const uint8_t *bytes, size_t length)
+ 	return true;
+ }
+ 
++uint32_t le32(const uint8_t *p)
++{
++	uint32_t v = 0;
++	std::memcpy(&v, p, sizeof(v));
++	return v;
++}
++
++uint64_t le64(const uint8_t *p)
++{
++	uint64_t v = 0;
++	std::memcpy(&v, p, sizeof(v));
++	return v;
++}
++
++// Whether the bytes are one GPU's slice alone, its load commands and segments inside them.
++bool metalSlice(const uint8_t *bytes, size_t length)
++{
++	if (length < kMachHeaderBytes || le32(bytes) != kMachMagic64 || le32(bytes + 4) != kMetalCpuType)
++		return false;
++	const uint32_t commands = le32(bytes + 16);
++	size_t left = le32(bytes + 20);
++	if (commands == 0 || left > length - kMachHeaderBytes)
++		return false;
++	const uint8_t *c = bytes + kMachHeaderBytes;
++	for (uint32_t i = 0; i < commands; i++) {
++		if (left < 8)
++			return false;
++		const uint32_t size = le32(c + 4);
++		if (size < 8 || size > left)
++			return false;
++		if (le32(c) == kSegment64) {
++			if (size < kSegment64Bytes)
++				return false;
++			const uint64_t offset = le64(c + 40), bytesOf = le64(c + 48);
++			if (offset > length || bytesOf > length - offset)
++				return false;
++		}
++		c += size;
++		left -= size;
++	}
++	return true;
++}
++
+ // Whether the bytes are a whole .metallib: its magic, and the file size its header states (at
+ // 0x10) theirs. Both x86 Macs' Metal makes an archive of one (AMD 5300M and Intel 630, macOS
+ // 26.7.1: oracle_bundle archive.metallib), which holds no slice of this device's.
+@@ -114,8 +166,9 @@ RgfxArchiveFileKind rgfxReadArchiveFile(const uint8_t *bytes, size_t length,
+ 		sections = std::move(read);
+ 		return RgfxArchiveFileKind::Ours;
+ 	}
+-	return metalArchive(bytes, length) || wholeMetallib(bytes, length) ? RgfxArchiveFileKind::Metal
+-	                                                                   : RgfxArchiveFileKind::Invalid;
++	return metalArchive(bytes, length) || metalSlice(bytes, length) || wholeMetallib(bytes, length)
++	           ? RgfxArchiveFileKind::Metal
++	           : RgfxArchiveFileKind::Invalid;
+ }
+ 
+ std::vector<uint8_t> rgfxWriteArchiveFile(const std::vector<RgfxArchiveSection> &sections)
+diff --git a/guest/bundle/src/RgfxBinaryArchiveFile.hpp b/guest/bundle/src/RgfxBinaryArchiveFile.hpp
+index 2232944826b6fdaac1b16c93c10dd5c9c06f6eaa..d14f16bed84fbdf11646edbb622ced7ad491b049 100644
+--- a/guest/bundle/src/RgfxBinaryArchiveFile.hpp
++++ b/guest/bundle/src/RgfxBinaryArchiveFile.hpp
+@@ -75,7 +75,8 @@ enum class RgfxArchiveFileKind {
+ 	/// This device's format: its sections were read.
+ 	Ours,
+ 	/// A Metal archive (a fat file of GPU slices, magic 0xcbfebabe or 0xcafebabe, at least one
+-	/// slice and each inside the file), or a whole .metallib, which Metal makes an archive of:
++	/// slice and each inside the file), one such slice alone (a Mach-O file, as an iPhone's system
++	/// holds its archives), or a whole .metallib, which Metal makes an archive of:
+ 	/// none of its slices is this device's.
+ 	Metal,
+ 	/// Neither, or one cut short: Metal's "has an invalid format".
+diff --git a/guest/bundle/tests/archive_tests.mm b/guest/bundle/tests/archive_tests.mm
+index 3da9ef9a6f55d153aeae44f2a341f217e4074b59..691183f7948d9d75194baae1f79e225ee0156786 100644
+--- a/guest/bundle/tests/archive_tests.mm
++++ b/guest/bundle/tests/archive_tests.mm
+@@ -323,6 +323,33 @@ void test_archive_files()
+ 	CHECK(universal.keys.count == 0);
+ 	CHECK(isMiss([RgfxBinaryArchive rgfxMissOfComputePipeline:compute(function(@"a"), @[ universal ])],
+ 	             @"a", @"compute"));
++	// One GPU's slice alone, as an iPhone's system holds its archives: a Mach-O header of one
++	// segment, then the segment's four bytes. Another GPU's, so it has no keys.
++	std::vector<uint8_t> thin(32 + 72 + 4);
++	const auto put = [&thin](size_t at, uint32_t v) { std::memcpy(&thin[at], &v, sizeof(v)); };
++	put(0, 0xfeedfacf);
++	put(4, 0x01000013);
++	put(8, 0x172);
++	put(16, 1);       // load commands
++	put(20, 72);      // and their bytes
++	put(32, 0x19);    // LC_SEGMENT_64
++	put(36, 72);
++	put(32 + 40, 104); // the segment's offset in the file
++	put(32 + 48, 4);   // and size
++	[[NSData dataWithBytes:thin.data() length:thin.size()] writeToURL:at(@"thin.bin") atomically:NO];
++	RgfxBinaryArchive *slice = archive(at(@"thin.bin"), @"arch_a", &e);
++	CHECK(slice != nil && e == nil);
++	CHECK(slice.keys.count == 0);
++	CHECK(isMiss([RgfxBinaryArchive rgfxMissOfComputePipeline:compute(function(@"a"), @[ slice ])],
++	             @"a", @"compute"));
++	CHECK(rgfxReadArchiveFile(thin.data(), thin.size() - 1, sections) == RgfxArchiveFileKind::Invalid);
++	CHECK(rgfxReadArchiveFile(thin.data(), 100, sections) == RgfxArchiveFileKind::Invalid);
++	put(4, 0x0100000c); // a program, not a GPU's slice
++	CHECK(rgfxReadArchiveFile(thin.data(), thin.size(), sections) == RgfxArchiveFileKind::Invalid);
++	put(4, 0x01000013);
++	put(36, 0); // a load command of no size
++	CHECK(rgfxReadArchiveFile(thin.data(), thin.size(), sections) == RgfxArchiveFileKind::Invalid);
++
+ 	// Cut short, it is no archive.
+ 	[[NSData dataWithBytes:fat.data() length:fat.size() - 2] writeToURL:at(@"cut.bin") atomically:NO];
+ 	CHECK(archive(at(@"cut.bin"), @"arch_a", &e) == nil);

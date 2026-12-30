@@ -95,7 +95,7 @@ final class Kernel {
         if (shuttingDown || displayFailure() != null) return State.FAILED;
         if (WatchActivity.companion) {
             return WatchActivity.locked(c, () -> {
-                if (!WatchActivity.available(c) || !panelAnswers(new File(c.getFilesDir(), "panel.sock")))
+                if (!WatchActivity.available(c) || !panelAnswers(new File(Device.PHONE.home(c), "panel.sock")))
                     return State.FAILED;
                 return boot(c, false);
             });
@@ -212,7 +212,8 @@ final class Kernel {
         cmd.add("--torch-socket");
         cmd.add(TorchLink.socketPath(c).getPath());
         // Let iOS own its Bluetooth switch even before Android grants radio access.
-        boolean bluetooth = device == Device.PHONE && !safe && BluetoothLink.supported(c);
+        // Its controller's protocol is iOS 27's: ikernel leaves other releases without one, and CarPlay needs it.
+        boolean bluetooth = device == Device.PHONE && device.firmware(c).main() && !safe && BluetoothLink.supported(c);
         boolean regularPhone = bluetooth && android.os.Build.VERSION.SDK_INT >= 36 && program.isEmpty();
         CarPlay.configure(c, regularPhone && carPlay == BootStats.CarPlayMode.DISPLAY);
         if (bluetooth) {
@@ -337,10 +338,11 @@ final class Kernel {
             if (cpuDisplay) display = lighter;
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             int scale = display == null ? 3 : display.scale;
-            int previous = prefs.getInt("boot-scale", 0);
+            String bootScale = "boot-scale" + device.firmware(c).suffix();  // the scale this root's cache is for
+            int previous = prefs.getInt(bootScale, 0);
             if (previous != scale) {
                 if (PhoneDisplay.refreshScale(root, previous, scale))
-                    prefs.edit().putInt("boot-scale", scale).commit();
+                    prefs.edit().putInt(bootScale, scale).commit();
                 else Log.w(TAG, "could not refresh MobileGestalt scale");
             }
             if (display != null && !PhoneDisplay.overrides(extra)) {
@@ -394,7 +396,7 @@ final class Kernel {
         // the user opens the watch, so check its installation at phone boot.
         File clockBoot = new File(home, CLOCK_BOOT);
         if (!safe && program.isEmpty() && !customArgs
-                && ((device == Device.PHONE && Device.WATCH.installed(c))
+                && ((device == Device.PHONE && WatchActivity.available(c))
                     || (device == Device.WATCH && WatchActivity.companion))
                 && "24B156".equals(Device.PHONE.installedBuild(c))
                 && "24S118".equals(Device.WATCH.installedBuild(c))
@@ -438,7 +440,7 @@ final class Kernel {
                     .redirectOutput(new File(home, "ikernel.log"))
                     .start();
             if (device == Device.PHONE && !safe && program.isEmpty() && !customArgs
-                    && panelPrefs.getBoolean(WatchActivity.AUTO_FLOAT, false) && Device.WATCH.installed(c))
+                    && panelPrefs.getBoolean(WatchActivity.AUTO_FLOAT, false) && WatchActivity.available(c))
                 floatWatchBoot = thisBoot;
             if (enableIap) carPlayBluetoothBoot = thisBoot;
             synchronized (boot) {
@@ -626,14 +628,19 @@ final class Kernel {
      * the switch ran) waits and then starts the new device, never the old one again, and
      * never takes the old one's last moments for the new one running.
      */
-    static synchronized void switchTo(Context c, Device d) {
+    static synchronized void switchTo(Context c, Firmware f) {
         WatchActivity.locked(c, () -> {
-            switchLocked(c, d);
+            switchLocked(c, f);
             return null;
         });
     }
 
-    private static void switchLocked(Context c, Device d) {
+    /** The same, to the device's firmware that is chosen: a restart where it is the device the app is now. */
+    static synchronized void switchTo(Context c, Device d) {
+        switchTo(c, d.firmware(c));
+    }
+
+    private static void switchLocked(Context c, Firmware f) {
         WatchActivity.retire(c);
         synchronized (bootLock) { ++generation; }  // retire even a watcher without a Process
         BackgroundService.stop();
@@ -647,7 +654,7 @@ final class Kernel {
         // The processes are ending, not ended: the new device's system starts once the old
         // one's panel link is gone (its own socket), not beside the old one's last moments.
         awaitPanelGone(c);
-        Device.select(c, d);
+        Device.select(c, f);
     }
 
     interface OfflineTask<T> {
@@ -676,7 +683,7 @@ final class Kernel {
                 return null;
             }
             if (d == Device.current(c)) {
-                switchLocked(c, d);
+                switchLocked(c, d.firmware(c));
             } else if (d == Device.WATCH && Device.current(c) == Device.PHONE) {
                 WatchActivity.retire(c);
                 killAll(false, true);
@@ -756,27 +763,28 @@ final class Kernel {
     }
 
     /**
-     * Takes a device's system away (tiann/iDroid#1291): its root, with the apps and data on
+     * Takes a firmware's system away (tiann/iDroid#1291): its root, with the apps and data on
      * it, and what is left of a download, an install or a send to it, so that the device has no
      * firmware again. The device's settings and logs stay. A system that runs is powered off first.
      * All of it is moved aside under boot's lock, so a boot asked for meanwhile finds no
      * firmware; finishDeleting then frees the storage. Returns whether all of it moved. Run
      * between the IPA worker's tasks (Installer.between), which leave a deleted system alone.
      */
-    static synchronized boolean deleteSystem(Context c, Device d) {
-        return WatchActivity.locked(c, () -> deleteLocked(c, d));
+    static synchronized boolean deleteSystem(Context c, Firmware f) {
+        return WatchActivity.locked(c, () -> deleteLocked(c, f));
     }
 
-    private static boolean deleteLocked(Context c, Device d) {
-        AndroidFolder.stop(d);
-        if (d == Device.current(c)) {
+    private static boolean deleteLocked(Context c, Firmware firmware) {
+        Device d = firmware.device;
+        if (firmware == d.firmware(c)) AndroidFolder.stop(d);
+        if (firmware == Firmware.current(c)) {
             WifiLink.stop();
-            switchLocked(c, d);
+            switchLocked(c, firmware);
         } else if (d == Device.WATCH && Device.current(c) == Device.PHONE) {
             WatchActivity.retire(c);
             killAll(false, true);
         }
-        File home = d.home(c), trash = trash(c);
+        File home = firmware.home(c), trash = trash(c);
         GuestFiles.cancelAppCryptexBackfill(new File(home, "root"));
         trash.mkdirs();
         boolean moved = true;
@@ -785,11 +793,11 @@ final class Kernel {
             if (d != Device.MAC && name.equals("mac-apps.new")) continue;
             File f = new File(home, name);
             if (!f.exists()) continue;
-            File to = new File(trash, d.model + "-" + name + "-" + System.nanoTime());
+            File to = new File(trash, firmware.key + "-" + name + "-" + System.nanoTime());
             if (!f.renameTo(to)) {
                 Log.w(TAG, "cannot move " + f + " aside");
                 moved = false;
-            } else if ((d == Device.PHONE || d == Device.WATCH) && name.equals("root")) {
+            } else if ((d == Device.PHONE && firmware.main() || d == Device.WATCH) && name.equals("root")) {
                 c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
                         .remove(WatchActivity.AUTO_FLOAT).remove(NativeAlarms.ENABLED).apply();
             } else if (d == Device.MAC && name.equals("root")) {
@@ -1525,7 +1533,7 @@ final class Kernel {
     }
 
     static boolean companionRunning(Context c) {
-        return Device.current(c) == Device.PHONE && Device.WATCH.installed(c)
+        return Device.current(c) == Device.PHONE && WatchActivity.available(c)
                 && panelAnswers(new File(Device.WATCH.home(c), "panel.sock"));
     }
 

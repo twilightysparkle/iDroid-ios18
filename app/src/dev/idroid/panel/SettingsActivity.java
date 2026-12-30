@@ -68,7 +68,7 @@ public final class SettingsActivity extends Activity {
     private java.util.List<android.content.res.Resources> searchLocaleResources;
     private int appliedThemeMode = ThemePrefs.SYSTEM;
     private boolean appliedMonet;
-    private String appliedModel;
+    private String appliedFirmware;
     private String textAsset;  // the TEXT page's: an asset of the APK (the licenses)
     private String hint;       // a choice just made, said under the card it belongs to
     private boolean showDesktopSetup;
@@ -171,8 +171,8 @@ public final class SettingsActivity extends Activity {
             recreate();
             return;
         }
-        if (!isFinishing() && appliedModel != null
-                && !appliedModel.equals(Device.current(this).model)) {
+        if (!isFinishing() && appliedFirmware != null
+                && !appliedFirmware.equals(Firmware.current(this).key)) {
             if (logsPendingZip != null && !Device.current(this).model.equals(logsFinishModel)) {
                 logsPendingZip = null;
                 logsFinished = false;
@@ -195,7 +195,7 @@ public final class SettingsActivity extends Activity {
         }
         if (resumedOnce && page == Page.HARDWARE && Device.current(this) == Device.PHONE
                 && (micEnabled != MicLink.enabled(this) || cellularGranted != CellularLink.granted(this))) {
-            if (micEnabled != MicLink.enabled(this)) MicLink.prepare(this, getFilesDir());
+            if (micEnabled != MicLink.enabled(this)) MicLink.prepare(this, Kernel.home(this));
             render();
         }
         // The preference listener is unregistered on stop: a routing changed from the panel
@@ -350,7 +350,7 @@ public final class SettingsActivity extends Activity {
     protected void onCreate(Bundle saved) {
         if (ThemePrefs.monet(this)) setTheme(R.style.Theme_Idroid_Monet);
         super.onCreate(saved);
-        appliedModel = Device.current(this).model;
+        appliedFirmware = Firmware.current(this).key;
         WindowBrightness.apply(this);
         ui = new Ui(this);
         WHITE = ui.textPrimary;
@@ -629,7 +629,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout g = group(null);
         ui.leadingRow(g, R.drawable.ic_ui_home_device, neutral,
                 getString(R.string.settings_device),
-                current.name + " · " + current.system + " " + current.version, null,
+                current.name + " · " + current.firmware(this).title(), null,
                 v -> go(Page.DEVICE));
         if (current == Device.MAC)
             desktopDetail = ui.leadingRow(g, R.drawable.ic_ui_home_desktop, neutral,
@@ -959,9 +959,10 @@ public final class SettingsActivity extends Activity {
         indexSetting(R.string.settings_advanced,
                 "advanced serial download connection 高级 序列号 下载 连接", Page.DEVICE,
                 R.drawable.ic_ui_home_device, grey);
-        for (Device d : Device.listed()) {
+        for (Firmware f : Firmware.listed()) {
+            Device d = f.device;
             searchIndex.add(new SearchEntry(d.name, pageCategory(Page.DEVICE),
-                    d.system + " " + d.version, "device system 系统 设备 切换 " + d.name + " " + d.system,
+                    f.title(), "device system 系统 设备 切换 " + d.name + " " + d.system,
                     Page.DEVICE, R.drawable.ic_ui_home_device, grey));
         }
         if (phone && current.installed(this)) {
@@ -998,7 +999,7 @@ public final class SettingsActivity extends Activity {
             }
         }
         boolean anyInstalled = false;
-        for (Device d : Device.listed()) anyInstalled |= d.installed(this);
+        for (Firmware f : Firmware.listed()) anyInstalled |= f.installed(this);
         if (anyInstalled) {
             indexSetting(R.string.settings_delete_system,
                     "delete remove storage data 删系统 删除 存储 数据", Page.DEVICE,
@@ -1226,12 +1227,12 @@ public final class SettingsActivity extends Activity {
                 indexSetting(R.string.nav_button,
                         "quick button floating ball 快捷按钮 悬浮球", Page.CONTROLS,
                         R.drawable.ic_ui_home_controls, purple);
-                if (Device.WATCH.installed(this))
+                if (WatchActivity.available(this))
                     indexSetting(R.string.companion_alarms,
                             "watchOS Apple Watch alarms 手表 闹钟", Page.CONTROLS,
                             R.drawable.ic_ui_home_controls, purple);
                 if (MainActivity.hasPip(this)) {
-                    if (Device.WATCH.installed(this))
+                    if (WatchActivity.available(this))
                         indexSetting(R.string.companion_auto_float,
                                 "watchOS automatic floating Apple Watch 自动 手表 浮窗", Page.CONTROLS,
                                 R.drawable.ic_ui_home_controls, purple);
@@ -1506,10 +1507,10 @@ public final class SettingsActivity extends Activity {
         title.setText(R.string.settings_device);
         Device current = Device.current(this);
         LinearLayout g = group(null);
-        for (Device d : Device.listed()) {
-            boolean now = d == current;
-            String detail = d.system + " " + d.version + (now ? " · " + getString(R.string.settings_device_current) : "");
-            row(g, d.name, detail, v -> { if (!now) switchTo(d); });
+        for (Firmware f : Firmware.listed()) {
+            boolean now = f == Firmware.current(this);
+            String detail = f.title() + (now ? " · " + getString(R.string.settings_device_current) : "");
+            row(g, f.device.name, detail, v -> { if (!now) switchTo(f); });
         }
         if ((current == Device.PHONE && current.installed(this)) || current == Device.WATCH) g = group(null);
         if (current == Device.PHONE && current.installed(this))
@@ -1538,7 +1539,7 @@ public final class SettingsActivity extends Activity {
             renderBootstrapSection(current);
         }
         boolean installed = false;
-        for (Device d : Device.listed()) installed |= d.installed(this);
+        for (Firmware f : Firmware.listed()) installed |= f.installed(this);
         if (installed)
             row(group(null), getString(R.string.settings_delete_system), getString(R.string.settings_delete_system_detail),
                     v -> deleteSystem());
@@ -2286,7 +2287,7 @@ public final class SettingsActivity extends Activity {
                     prefs.getBoolean(QuickButton.ENABLED, false),
                     (button, checked) -> prefs.edit().putBoolean(QuickButton.ENABLED, checked).apply());
         }
-        if (current == Device.PHONE && Device.WATCH.installed(this)) {
+        if (current == Device.PHONE && WatchActivity.available(this)) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
             ui.switchRow(g, getString(R.string.companion_alarms),
                     getString(R.string.companion_alarms_detail),
@@ -2295,7 +2296,7 @@ public final class SettingsActivity extends Activity {
         }
         if (current == Device.PHONE && MainActivity.hasPip(this)) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
-            if (Device.WATCH.installed(this)) {
+            if (WatchActivity.available(this)) {
                 ui.switchRow(g, getString(R.string.companion_auto_float),
                         getString(R.string.companion_auto_float_detail),
                         prefs.getBoolean(WatchActivity.AUTO_FLOAT, false),
@@ -2997,24 +2998,24 @@ public final class SettingsActivity extends Activity {
     }
 
     /**
-     * Makes the app the other device: the one that runs is powered off, and the app opens
+     * Makes the app the other firmware: the one that runs is powered off, and the app opens
      * again as the other, at the guide's firmware step if that one has none yet. Not while a
      * firmware is downloaded or installed: that is the current device's.
      */
-    private void switchTo(Device d) {
+    private void switchTo(Firmware f) {
         if (DownloadService.running()) {
             android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
             return;
         }
         Dialogs.builder(this)
-                .setTitle(getString(R.string.settings_device_switch, d.name))
+                .setTitle(getString(R.string.settings_device_switch, label(f)))
                 .setMessage(Kernel.companionRunning(this) ? getString(R.string.companion_switch)
-                        : getString(R.string.settings_device_switch_detail, Device.current(this).name))
+                        : getString(R.string.settings_device_switch_detail, label(Firmware.current(this))))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
                     final android.content.Context app = getApplicationContext();
                     new Thread(() -> {
-                        Kernel.switchTo(app, d);
+                        Kernel.switchTo(app, f);
                         runOnUiThread(() -> {
                             startActivity(new android.content.Intent(app, MainActivity.class)
                                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
@@ -3024,6 +3025,11 @@ public final class SettingsActivity extends Activity {
                     }, "switch device").start();
                 })
                 .show();
+    }
+
+    /** What to call a firmware: its device, with the release where the device has more than one. */
+    private static String label(Firmware f) {
+        return f.device.firmwares.length == 1 ? f.device.name : f.device.name + " (" + f.title() + ")";
     }
 
     /** Whether a system is being deleted (deleteSystem), on the main thread. */
@@ -3044,12 +3050,12 @@ public final class SettingsActivity extends Activity {
             android.widget.Toast.makeText(this, Installer.busyMessage(), android.widget.Toast.LENGTH_LONG).show();
             return;
         }
-        java.util.List<Device> installed = new java.util.ArrayList<>();
-        for (Device d : Device.listed()) if (d.installed(this)) installed.add(d);
+        java.util.List<Firmware> installed = new java.util.ArrayList<>();
+        for (Firmware f : Firmware.listed()) if (f.installed(this)) installed.add(f);
         String[] names = new String[installed.size()];
         for (int i = 0; i < names.length; i++) {
-            Device d = installed.get(i);
-            names[i] = d.name + " · " + d.system + " " + d.version;
+            Firmware f = installed.get(i);
+            names[i] = f.device.name + " · " + f.title();
         }
         Dialogs.builder(this)
                 .setTitle(R.string.settings_delete_system_choose)
@@ -3058,10 +3064,12 @@ public final class SettingsActivity extends Activity {
                 .show();
     }
 
-    private void confirmDelete(Device d) {
-        boolean now = d == Device.current(this);
+    private void confirmDelete(Firmware f) {
+        Device d = f.device;
+        boolean now = f == Firmware.current(this);
         Dialogs.danger(Dialogs.builder(this)
-                .setTitle(getString(R.string.settings_delete_system_confirm, d.system, d.name))
+                .setTitle(getString(R.string.settings_delete_system_confirm,
+                        d.firmwares.length == 1 ? d.system : f.title(), d.name))
                 .setMessage(getString(R.string.settings_delete_system_confirm_detail, d.name)
                         + (now ? "\n\n" + getString(R.string.settings_delete_system_running, d.name) : ""))
                 .setNegativeButton(android.R.string.cancel, null)
@@ -3078,7 +3086,7 @@ public final class SettingsActivity extends Activity {
                         // goes, and the ones after leave it alone.
                         boolean moved;
                         try {
-                            moved = Installer.between(() -> Kernel.deleteSystem(app, d));
+                            moved = Installer.between(() -> Kernel.deleteSystem(app, f));
                         } catch (Exception e) {
                             android.util.Log.e("iDroid", "cannot delete the system of " + d.name, e);
                             moved = false;
@@ -3089,7 +3097,7 @@ public final class SettingsActivity extends Activity {
                                 // The app opens again at the guide's firmware step: this device went
                                 // through the steps before it already. A root that could not be moved
                                 // is still there to boot, as after a switch.
-                                android.content.Intent open = d.installed(app)
+                                android.content.Intent open = f.installed(app)
                                         ? new android.content.Intent(app, MainActivity.class)
                                         : new android.content.Intent(app, SetupActivity.class).putExtra(SetupActivity.FIRMWARE_STEP, true);
                                 startActivity(open.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK

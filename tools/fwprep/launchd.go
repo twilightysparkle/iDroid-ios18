@@ -777,6 +777,21 @@ func productName(root string) string {
 	return sv.ProductName
 }
 
+// productMajor returns the major number of SystemVersion.plist's ProductVersion for an iPhone's
+// root ("18", "27"), or "" for another system or if unavailable.
+func productMajor(root string) string {
+	b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"))
+	if err != nil {
+		return ""
+	}
+	var sv struct{ ProductName, ProductVersion string }
+	if _, err := plist.Unmarshal(b, &sv); err != nil || sv.ProductName != "iPhone OS" {
+		return ""
+	}
+	major, _, _ := strings.Cut(sv.ProductVersion, ".")
+	return major
+}
+
 // isWatch says whether the root's firmware is watchOS (SystemVersion.plist's ProductName).
 func isWatch(root string) bool { return productName(root) == "Watch OS" }
 

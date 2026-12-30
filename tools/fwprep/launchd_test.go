@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"math"
 	"os"
@@ -935,6 +936,35 @@ func TestCachePatchesAreRefreshedOnce(t *testing.T) {
 		if got := stamp(root); got == previous || got != phoneCachePatchVersion {
 			t.Fatalf("phone cache stamp after refresh from %q: %q", previous, got)
 		}
+	}
+
+	// iOS 18's cache has a list, and so a stamp, of its own: another cache's stamp is not its.
+	root = mk("iPhone OS", true)
+	header := make([]byte, 4096)
+	uuid, err := hex.DecodeString(phone18CacheUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(header[0x58:], uuid)
+	caches, err := filepath.Glob(filepath.Join(root, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"))
+	if err != nil || len(caches) != 1 {
+		t.Fatalf("the test's cache: %v, %v", caches, err)
+	}
+	if err := os.WriteFile(caches[0], header, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old = filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
+	if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old, []byte(phoneCachePatchVersion), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshCachePatches(root); err != nil {
+		t.Fatal(err)
+	}
+	if got := stamp(root); got != phone18PatchVersion {
+		t.Errorf("iOS 18: stamp %q, want %q", got, phone18PatchVersion)
 	}
 
 	// macOS roots refresh cache patches under System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld.

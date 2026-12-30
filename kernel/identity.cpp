@@ -36,6 +36,7 @@ void apply(const char* k, const char* v) {
   else if (!strcmp(k, "hostname")) set(g_id.hostname, sizeof g_id.hostname, v);
   else if (!strcmp(k, "os_build")) set(g_id.os_build, sizeof g_id.os_build, v);
   else if (!strcmp(k, "os_version")) set(g_id.os_version, sizeof g_id.os_version, v);
+  else if (!strcmp(k, "os_release")) set(g_id.os_release, sizeof g_id.os_release, v);
   else if (!strcmp(k, "kern_version")) set(g_id.kern_version, sizeof g_id.kern_version, v);
   else if (!strcmp(k, "panel_width")) g_id.panel_width = static_cast<uint32_t>(atoi(v));
   else if (!strcmp(k, "panel_height")) g_id.panel_height = static_cast<uint32_t>(atoi(v));
@@ -182,5 +183,12 @@ bool vision() { get(); return strcmp(g_root_machine, "RealityDevice14,1") == 0; 
 bool mac() { get(); return strncmp(g_root_machine, "Mac", 3) == 0; }
 
 bool ios() { return phone() || strncmp(g_root_machine, "iPad", 4) == 0; }
+
+bool ios18() {
+  const char* v = get().os_version;
+  return phone() && !strncmp(v, "18.6", 4) && (!v[4] || v[4] == '.');
+}
+
+const GuestAbi& abi() { return ios18() ? kAbi18 : kAbi27; }
 
 }  // namespace idroid::identity

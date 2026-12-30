@@ -45,6 +45,9 @@ constexpr int32_t KERN_INVALID_ARGUMENT = 4;
 constexpr int32_t KERN_FAILURE = 5;
 constexpr int32_t KERN_NOT_SUPPORTED = 46;
 constexpr int32_t MIG_BAD_ID = -303;
+// mach_vm_deferred_reclamation_buffer_update_reclaimable_bytes of iOS 18 (its mach_vm.defs).
+// iOS 27's definitions, which gen/mig_names.inc is made from, skip the number.
+constexpr int32_t kMigReclaimUpdateReclaimableBytes = 4824;
 
 constexpr uint32_t MACH_MSGH_BITS_COMPLEX = 0x80000000u;
 constexpr uint32_t MACH_MSG_TYPE_MOVE_SEND = 17;
@@ -1543,11 +1546,12 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
         vm::reclaim_query(&raddr, &rsize);
         ipc::set_reclaim_buffer(raddr, rsize);
       }
-      n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, out, sizeof out);
+      // iOS 18's reply is the address alone.
+      n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, out, vm::reclaim_abi().extended_replies ? sizeof out : 8);
       return 0;
     }
     case gen::MIG_mach_vm_deferred_reclamation_buffer_flush: {
-      // (target_task, num_entries_to_reclaim, out bytes_reclaimed, out timestamp)
+      // (target_task, num_entries_to_reclaim, out bytes_reclaimed, out timestamp); iOS 18: no outs
       if (kind != Kobj::kTask || static_cast<int>(rq.kobj_data) != ipc::current_task()) {
         n = r.simple(16 /*KERN_INVALID_TASK*/);
         return 0;
@@ -1558,11 +1562,11 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       }
       uint64_t out[2] = {};
       int kr = vm::reclaim_flush(arg<uint32_t>(rq, 0), &out[0], &out[1]);
-      n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, out, sizeof out);
+      n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, out, vm::reclaim_abi().extended_replies ? sizeof out : 0);
       return 0;
     }
     case gen::MIG_mach_vm_deferred_reclamation_buffer_resize: {
-      // (target_task, new_len, out bytes_reclaimed, out timestamp)
+      // (target_task, new_len, out bytes_reclaimed, out timestamp); iOS 18: no outs
       if (kind != Kobj::kTask || static_cast<int>(rq.kobj_data) != ipc::current_task()) {
         n = r.simple(16 /*KERN_INVALID_TASK*/);
         return 0;
@@ -1573,7 +1577,20 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       }
       uint64_t out[2] = {};
       int kr = vm::reclaim_resize(arg<uint32_t>(rq, 0), &out[0], &out[1]);
-      n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, out, sizeof out);
+      n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, out, vm::reclaim_abi().extended_replies ? sizeof out : 0);
+      return 0;
+    }
+    case kMigReclaimUpdateReclaimableBytes: {
+      // (target_task, reclaimable_bytes): what iOS 27 does with a trap. As there
+      // (vm::reclaim_update_accounting), nothing is reclaimed for it.
+      if (vm::reclaim_abi().extended_replies) break;
+      if (kind != Kobj::kTask || static_cast<int>(rq.kobj_data) != ipc::current_task()) {
+        n = r.simple(16 /*KERN_INVALID_TASK*/);
+        return 0;
+      }
+      uint64_t addr = 0, size = 0;
+      vm::reclaim_query(&addr, &size);
+      n = r.simple(rq.data_size >= 8 && addr ? KERN_SUCCESS : KERN_INVALID_ARGUMENT);
       return 0;
     }
     case gen::MIG_mach_vm_deferred_reclamation_buffer_query: {

@@ -11,6 +11,7 @@
 #include <setjmp.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -463,9 +464,50 @@ static void test_reclaim_fault_safety() {
   sigaction(SIGBUS, &old_bus, nullptr);
 }
 
+// The ring of each release: entries at its own offsets are taken, in a child each, as a process
+// has one ring. The words the other release has its indices in are left alone.
+static void test_reclaim_layouts() {
+  for (const GuestAbi* guest : {&kAbi27, &kAbi18}) {
+    const pid_t child = fork();
+    if (child == 0) {
+      const ReclaimAbi& abi = guest->reclaim;
+      vm::set_reclaim_abi(abi);
+      constexpr uint32_t kLen = 64;
+      uint64_t ring = 0, ts = 0, target = 0, bytes = 0;
+      if (vm::reclaim_allocate(kLen, kLen, &ring, &ts) || !ring) _exit(2);
+      if (vm::map_anon(&target, 2 * vm::kPage, 0, 1, PROT_READ | PROT_WRITE)) _exit(3);
+      memset(reinterpret_cast<void*>(target), 0x5a, 2 * vm::kPage);
+      auto* base = reinterpret_cast<uint8_t*>(ring);
+      auto word = [&](uint32_t at) { return reinterpret_cast<uint64_t*>(base + at); };
+      struct Entry { uint64_t address; uint32_t size; uint8_t behavior, pad[3]; };
+      auto* entries = reinterpret_cast<Entry*>(base + abi.entries);
+      entries[0] = {target, static_cast<uint32_t>(vm::kPage), 1, {}};
+      __atomic_store_n(word(abi.tail), 1, __ATOMIC_RELEASE);
+      if (vm::reclaim_flush(8, &bytes, &ts) || bytes != vm::kPage) _exit(4);
+      if (*word(abi.head) != 1 || *word(abi.busy) != 1 || *word(abi.tail) != 1) _exit(5);
+      const auto* pages = reinterpret_cast<const uint8_t*>(target);
+      if (pages[0] != 0 || pages[vm::kPage] != 0x5a || entries[0].address) _exit(6);
+      // Nothing else in the ring was written.
+      for (uint64_t at = 0; at < vm::kPage; at += 8)
+        if (at != abi.head && at != abi.busy && at != abi.tail && *word(at)) _exit(7);
+      // The most entries that fit in the largest ring, and one more.
+      uint64_t addr = 0;
+      const auto most = static_cast<uint32_t>(((128ull << 20) - abi.entries) / 16);
+      if (vm::reclaim_allocate(1, most + 1, &addr, &ts) != 3) _exit(8);
+      if (vm::reclaim_allocate(1, most, &addr, &ts) == 3) _exit(9);
+      _exit(0);
+    }
+    int status = -1;
+    const bool exited = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status);
+    if (exited && WEXITSTATUS(status)) printf("reclaim layout: step %d\n", WEXITSTATUS(status));
+    check(exited && !WEXITSTATUS(status), guest == &kAbi18 ? "iOS 18 reclaim ring layout" : "iOS 27 reclaim ring layout");
+  }
+}
+
 int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);
   vm::reserve_all();
+  test_reclaim_layouts();
   test_reclaim_fault_safety();
   test_exec_reservations();
   test_claim_if_free_unit();

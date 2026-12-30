@@ -90,10 +90,21 @@ int protect(uint64_t, uint64_t, int) { return 0; }
 int deallocate(uint64_t, uint64_t) { return 0; }
 bool write_held(uint64_t) { return false; }
 uint64_t mapped_bytes() { return 0; }
-int reclaim_allocate(uint32_t, uint32_t, uint64_t*, uint64_t*) { return 4; }
-int reclaim_flush(uint32_t, uint64_t*, uint64_t*) { return 4; }
-int reclaim_resize(uint32_t, uint64_t*, uint64_t*) { return 4; }
-int reclaim_query(uint64_t*, uint64_t*) { return 4; }
+static ReclaimAbi test_reclaim_abi = kAbi27.reclaim;
+static uint64_t test_ring = 0;
+const ReclaimAbi& reclaim_abi() { return test_reclaim_abi; }
+static int reclaim_outs(uint64_t* a, uint64_t* b) {
+  if (!test_ring) return 4;
+  *a = 0x1111, *b = 0x2222;
+  return 0;
+}
+int reclaim_allocate(uint32_t, uint32_t, uint64_t* a, uint64_t* b) { return reclaim_outs(a, b); }
+int reclaim_flush(uint32_t, uint64_t* a, uint64_t* b) { return reclaim_outs(a, b); }
+int reclaim_resize(uint32_t, uint64_t* a, uint64_t* b) { return reclaim_outs(a, b); }
+int reclaim_query(uint64_t* addr, uint64_t* size) {
+  *addr = test_ring, *size = 0x4000;
+  return 0;
+}
 }  // namespace vm
 
 namespace ipc {
@@ -603,6 +614,46 @@ static void check_budget(long available, int expected_level, bool capped) {
   check(proc::host_reads == (capped ? 1 : 0), "task fallback count");
 }
 
+// The reclamation ring's calls: how long each release's replies are, and iOS 18's 4824.
+static void check_reclaim_replies() {
+  auto call = [](uint32_t id, mig::Kobj kind, uint32_t* ret, uint32_t payload = 8) {
+    uint32_t body[] = {0, 1, 64, 64};
+    mig::Request rq{};
+    rq.id = id;
+    rq.size = 24 + 8 + payload;
+    rq.remote = 0x4003;
+    rq.local = 0x2003;
+    rq.body = reinterpret_cast<uint8_t*>(body);
+    if (!mig::parse(rq)) return 0u;
+    trap::Ctx ctx{};
+    uint32_t reply[32] = {}, size = 0;
+    uint64_t notifier = 0;
+    mig::serve(ctx, kind, rq, reinterpret_cast<uint8_t*>(reply), sizeof reply, &size, &notifier);
+    *ret = reply[8];
+    return size;
+  };
+  constexpr uint32_t kInvalidTask = 16, kBadId = static_cast<uint32_t>(-303);
+  struct { uint32_t id, ios27, ios18; } sizes[] = {{4822, 52, 44}, {4823, 52, 36}, {4826, 52, 36}};
+  uint32_t ret = 0;
+  for (bool ios18 : {false, true}) {
+    vm::test_reclaim_abi = (ios18 ? kAbi18 : kAbi27).reclaim;
+    vm::test_ring = 0x100004000;
+    for (const auto& s : sizes)
+      check(call(s.id, mig::Kobj::kTask, &ret) == (ios18 ? s.ios18 : s.ios27) && ret == 0,
+            ios18 ? "iOS 18 reclaim reply size" : "iOS 27 reclaim reply size");
+    call(4824, mig::Kobj::kTask, &ret);
+    check(ret == (ios18 ? 0 : kBadId), "4824 is iOS 18's alone");
+    if (!ios18) continue;
+    check(call(4824, mig::Kobj::kHost, &ret) == 36 && ret == kInvalidTask, "4824 on a port that is no task's");
+    check(call(4824, mig::Kobj::kTask, &ret, 4) == 36 && ret == kKernInvalidArgument, "4824 cut short");
+    vm::test_ring = 0;
+    check(call(4824, mig::Kobj::kTask, &ret) == 36 && ret == kKernInvalidArgument, "4824 without a ring");
+    for (const auto& s : sizes)
+      check(call(s.id, mig::Kobj::kTask, &ret) == 36 && ret == kKernInvalidArgument, "a refused reclaim call has no outs");
+  }
+  vm::test_reclaim_abi = kAbi27.reclaim;
+}
+
 static void check_resident_pages() {
   constexpr size_t page = 16384;
   void* storage = mmap(nullptr, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -1103,6 +1154,7 @@ static void check_state_between_stops() {
 
 int main() {
   check_method_replies();
+  check_reclaim_replies();
   check_resident_pages();
   check_host_vm_info();
   check_host_load_info();

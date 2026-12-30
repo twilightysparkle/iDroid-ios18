@@ -595,6 +595,10 @@ static void send_metering(struct StreamState *state, CFStringRef key, id value) 
   send_command(state, command);
 }
 
+// iOS 18 sets each output's handler alone, in a dictionary of its own (CMCapture's
+// mscsn_setStreamOutputBufferHandler), and has Apple's driver keep the others.
+static bool handlersComeAlone;
+
 static int set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
   if (CFEqual(k, CFSTR("FormatIndex")))
     return [(NSNumber *)v intValue] == 0 ? 0 : -12784;
@@ -635,6 +639,12 @@ static int set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
     state->outputsChanged = true;
   send_metering(state, k, (id)v);
   old = [state->properties[(NSString *)k] retain];
+  if (handlersComeAlone && CFEqual(k, CFSTR("VideoOutputHandlers")) &&
+      [old isKindOfClass:[NSDictionary class]] && [(id)v isKindOfClass:[NSDictionary class]]) {
+    NSMutableDictionary *all = [[old mutableCopy] autorelease];
+    [all addEntriesFromDictionary:(NSDictionary *)v];
+    v = all;
+  }
   if (v)
     state->properties[(NSString *)k] = (id)v;
   else
@@ -820,7 +830,11 @@ static NSArray *stream_outputs(NSDictionary *props, bool *hasStill, bool startin
     if (!block || block == [NSNull null] || !pool || pool == [NSNull null]) {
       // Preserve the startup contract for the two advertised outputs. Fig may
       // set the three dictionaries separately while preview is running.
-      if (starting && (preview || still)) return nil;
+      if (starting && (preview || still)) {
+        fprintf(stderr, "camera-provider start: %s has no %s\n", preview ? "PrimaryScaler" : "StillImage",
+                !block || block == [NSNull null] ? "PixelBufferHandler" : "BufferPool");
+        return nil;
+      }
       continue;
     }
     *hasStill |= still;
@@ -1202,6 +1216,12 @@ int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
     *(CFArrayRef *)CMBaseObjectGetDerivedStorage(*out) = CFArrayCreateCopy(alloc, (CFArrayRef)streams);
   fprintf(stderr, "camera-provider create %d\n", err);
   return err;
+}
+// The name iOS 18 looks up, in the copy of this file it loads as H16ISP.mediacapture (fwprep's
+// cameraServiceForIOS18).
+int H16ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID, CFTypeRef *out) {
+  handlersComeAlone = true;
+  return ISPCaptureDeviceCreate(alloc, deviceID, out);
 }
 
 __attribute__((constructor)) static void registerCameraEncoder(void) {

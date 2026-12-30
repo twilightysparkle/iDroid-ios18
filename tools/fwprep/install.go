@@ -56,13 +56,17 @@ type firmwareSet struct {
 
 const (
 	phoneDevice  = "iPhone14,7"
+	phone18      = "iPhone14,7-18.6.2" // the same phone's, with iOS 18 in place of iOS 27
 	macDevice    = "MacBookAir10,1"
 	tvDevice     = "AppleTV14,1"
 	visionDevice = "RealityDevice14,1"
 	visionBuild  = "24N124"
 )
 
-// The firmwares install knows, by device. Device.java lists the same IPSW members.
+// The firmwares install knows, by device: a device's name alone is its iOS 27 generation, and
+// an older release of the same device has the release after the name. Only install reads the
+// name; the model in the root is the device tree's. Device.java lists the same IPSW members
+// (as Firmware, by the same names).
 var firmwares = map[string]firmwareSet{
 	// N301AP, visionOS 27.2.1. The customer install (not the recovery
 	// identity) has one System image and no separate OS or App cryptex.
@@ -74,6 +78,13 @@ var firmwares = map[string]firmwareSet{
 	"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, "", 0},
 	// MacBook Air (M1): macOS 27.2.1 (26B131).
 	macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, "", 0},
+	// iOS 18.6.2 (22G100), laid out as iOS 27's. Members and sizes as in its BuildManifest.
+	phone18: {
+		ipswSize: 9178153651, systemImage: "043-19442-102.dmg.aea", systemSize: 6979321856,
+		cryptexImage: "043-19195-102.dmg.aea", cryptexSize: 1677721600,
+		appCryptexImage: "043-18958-102.dmg", appCryptexSize: 16777216,
+		deviceTree: deviceTree, deviceTreeSize: 50862,
+	},
 	// iPad mini (6th generation), Wi-Fi: iPadOS 27.2.1 (24B156), laid out as the phone's.
 	"iPad14,1": {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, appCryptexImage, appCryptexSize, "DeviceTree.j310ap.im4p", 40079, "", 0},
 	// HomeView: 27.3 (24V669), laid out as the watch's.

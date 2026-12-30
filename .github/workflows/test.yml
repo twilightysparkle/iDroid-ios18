@@ -588,6 +588,7 @@ jobs:
     timeout-minutes: 90
     env:
       IOS: ${{ matrix.ios }}
+      IDROID_SHOW_FAILED: 1
       IDROID_TARGET: local
       IDROID_LOCAL_DIR: ${{ github.workspace }}/work/local
     steps:

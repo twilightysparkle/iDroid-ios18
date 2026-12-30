@@ -7,6 +7,7 @@
 # IDROID_TARGET=app the tests run on the app's firmware beside the app's system, which goes
 # on (scripts/run.sh); with IDROID_TARGET=local they run on this machine (arm64 Linux), no
 # device and no adb.
+# IDROID_SHOW_FAILED=1 shows the end of a failed test's output.
 #   scripts/test-guest.sh [--no-host] [test...]
 #   scripts/test-guest.sh hidkeyboard hidmouse hidgamepad   # isolated panels; leave a booted system running
 cd "$(dirname "$0")/.." || exit 1
@@ -41,7 +42,9 @@ for t in $TESTS; do
     echo "ok      $t"
   else
     echo "FAILED  $t"
-    printf '%s\n' "$guest_out" | tail -n 25 | cut -c 1-300 | sed 's/^/    /'
+    if [ -n "${IDROID_SHOW_FAILED:-}" ]; then
+      printf '%s\n' "$guest_out" | tail -n 25 | cut -c 1-300 | sed 's/^/    /'
+    fi
     failed=1
   fi
 done

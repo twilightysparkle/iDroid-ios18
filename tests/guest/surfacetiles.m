@@ -7,6 +7,8 @@
 #include <dlfcn.h>
 #import <stdio.h>
 
+#include "release.h"
+
 int main(void) {
   @autoreleasepool {
     NSDictionary *plane = @{
@@ -21,10 +23,10 @@ int main(void) {
     IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)description);
     if (!surface) return 1;
     // IOSurface.framework on 24B156: even a surface with no transactions
-    // returns a list. A failed IOSurfaceRoot call returns nil instead.
+    // returns a list. A failed IOSurfaceRoot call returns nil instead. iOS 18 has no such function.
     id (*query)(IOSurfaceRef, size_t, uint64_t, uint32_t) =
         dlsym(RTLD_DEFAULT, "IOSurfaceQueryTransactionList");
-    if (!query || !query(surface, 8, 0, 0)) {
+    if (query ? !query(surface, 8, 0, 0) : !before_ios27()) {
       puts("IOSurfaceQueryTransactionList failed");
       CFRelease(surface);
       return 1;

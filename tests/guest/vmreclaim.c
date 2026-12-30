@@ -17,6 +17,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "release.h"
+
 extern kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t*, mach_vm_size_t, int);
 extern kern_return_t mach_vm_deallocate(vm_map_t, mach_vm_address_t, mach_vm_size_t);
 
@@ -171,8 +173,11 @@ static kern_return_t accounting_trap(mach_port_name_t target, uint64_t* bytes, u
   return (kern_return_t)x0;
 }
 
+// iOS 18's ring has its indices and entries elsewhere, its replies carry neither a time nor the
+// bytes reclaimed (kernel/guest_abi.h), so there the pages and the head say what was done.
 int main(void) {
   int bad = 0;
+  const int old = before_ios27();
   mach_port_t self = mach_task_self();
   mach_port_t host = mach_host_self();
 
@@ -187,7 +192,7 @@ int main(void) {
     // No ring allocated by libmalloc at startup: exercise full allocate/flush/resize flow.
     uint64_t addr = 0, period = 0;
     kr = reclaim_alloc(self, 64, 128, &addr, &period);
-    int ok = (kr == KERN_SUCCESS && addr != 0 && period > 0);
+    int ok = (kr == KERN_SUCCESS && addr != 0 && (old || period > 0));
     printf("allocate: kr=%#x addr=%#llx period=%llu -> %s\n", kr, (unsigned long long)addr,
            (unsigned long long)period, ok ? "ok" : "FAIL");
     bad += !ok;
@@ -208,9 +213,9 @@ int main(void) {
       memset(p2, 0x7b, 16384);
 
       uint8_t* base = (uint8_t*)(uintptr_t)addr;
-      _Atomic uint64_t* head = (_Atomic uint64_t*)(base + 88);
-      _Atomic uint64_t* tail = (_Atomic uint64_t*)(base + 104);
-      reclaim_entry_t* entries = (reclaim_entry_t*)(base + 128);
+      _Atomic uint64_t* head = (_Atomic uint64_t*)(base + (old ? 0x18 : 0x58));
+      _Atomic uint64_t* tail = (_Atomic uint64_t*)(base + (old ? 0x20 : 0x68));
+      reclaim_entry_t* entries = (reclaim_entry_t*)(base + (old ? 0x30 : 0x80));
 
       entries[0] = (reclaim_entry_t){(uint64_t)(uintptr_t)p1, 16384, 1 /*FREE*/, {0}};
       entries[1] = (reclaim_entry_t){(uint64_t)(uintptr_t)p2, 16384, 2 /*DEALLOCATE*/, {0}};
@@ -225,7 +230,7 @@ int main(void) {
       int p2_unmapped = (mach_vm_allocate(self, &probe, 16384, 0) == KERN_SUCCESS &&
                          probe == (mach_vm_address_t)(uintptr_t)p2);
       if (p2_unmapped) (void)mach_vm_deallocate(self, probe, 16384);
-      ok = (kr == KERN_SUCCESS && bytes == 32768 && atomic_load(head) == 2 && p1_zeroed && p2_unmapped);
+      ok = (kr == KERN_SUCCESS && (old || bytes == 32768) && atomic_load(head) == 2 && p1_zeroed && p2_unmapped);
       printf("flush(free+dealloc): kr=%#x bytes=%llu head=%llu zero=%d unmap=%d -> %s\n",
              kr, (unsigned long long)bytes, (unsigned long long)atomic_load(head),
              p1_zeroed, p2_unmapped, ok ? "ok" : "FAIL");
@@ -237,7 +242,7 @@ int main(void) {
       atomic_store_explicit(tail, 3, memory_order_release);
       bytes = 999;
       kr = reclaim_flush(self, 1, &bytes);
-      ok = (kr == KERN_SUCCESS && bytes == 0 && atomic_load(head) == 3);
+      ok = (kr == KERN_SUCCESS && (old || bytes == 0) && atomic_load(head) == 3);
       printf("flush(sub-page free skipped): kr=%#x bytes=%llu head=%llu -> %s\n",
              kr, (unsigned long long)bytes, (unsigned long long)atomic_load(head),
              ok ? "ok" : "FAIL");
@@ -251,7 +256,7 @@ int main(void) {
 
       bytes = 0;
       kr = reclaim_resize(self, 128, &bytes);
-      ok = (kr == KERN_SUCCESS && bytes == 16384 && atomic_load(head) == 4 &&
+      ok = (kr == KERN_SUCCESS && (old || bytes == 16384) && atomic_load(head) == 4 &&
             ((volatile uint8_t*)p1)[0] == 0);
       printf("resize: kr=%#x bytes=%llu head=%llu -> %s\n", kr, (unsigned long long)bytes,
              (unsigned long long)atomic_load(head), ok ? "ok" : "FAIL");

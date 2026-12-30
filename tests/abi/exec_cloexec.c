@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "abi.h"
+#include "darwin27.h"
 
 extern int fileport_makeport(int fd, mach_port_t* port);
 extern int fileport_makefd(mach_port_t port);

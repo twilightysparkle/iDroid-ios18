@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 
 #include "abi.h"
+#include "darwin27.h"
 
 extern char** environ;
 static char* program;

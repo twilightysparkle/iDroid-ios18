@@ -8,6 +8,9 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
 #include <string.h>
+#include <stddef.h>
+
+#include "release.h"
 
 typedef struct __IOHIDEvent* IOHIDEventRef;
 IOHIDEventRef IOHIDEventCreateAccelerometerEvent(CFAllocatorRef, uint64_t, double, double, double, uint32_t);
@@ -80,6 +83,7 @@ static int check(const char* name, Make make) {
 // Which way up: an orientation event (type 10) whose orientation type 1 makes its first word
 // the device orientation usage (100 + UIDeviceOrientation), with a child carrying the time of
 // the sample (vendor-defined, page 0xFF15 usage 2, a u64).
+// iOS 18 reads one header for the whole entry, and the child's data right after its parent's.
 static int orientation(void) {
   struct {
     struct Header h;
@@ -106,7 +110,14 @@ static int orientation(void) {
   q.child.usage = 2;
   q.child.length = sizeof q.time;
   q.time = 0x123456789;
-  IOHIDEventRef r = IOHIDEventCreateWithBytesInternal(NULL, (const uint8_t*)&q, sizeof q);
+  size_t length = sizeof q;
+  if (before_ios27()) {
+    uint8_t* b = (uint8_t*)&q;
+    const size_t child = offsetof(typeof(q), child);
+    memmove(b + offsetof(typeof(q), child_h), b + child, sizeof q - child);
+    length -= sizeof q.child_h;
+  }
+  IOHIDEventRef r = IOHIDEventCreateWithBytesInternal(NULL, (const uint8_t*)&q, length);
   if (!r) {
     printf("orientation: no event\n");
     return 1;

@@ -582,6 +582,10 @@ jobs:
             ipsw: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
           - ios: 18.6.2
             device: iPhone14,7-18.6.2
+            # iOS 18's cache is one run of code with no gap for ikernel's stubs within reach of
+            # it (loader.cpp alloc_trampoline_near): every thread is told it runs on CPU 0, and
+            # libSystem reads its thread's data from x18, whatever a caller keeps there.
+            known: cpunumber scratchx18
             ipsw: https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-20981/FB2735B0-A2A2-43AB-8483-331E776BF71F/iPhone14,7_18.6.2_22G100_Restore.ipsw
     name: guest (iOS ${{ matrix.ios }})
     runs-on: ubuntu-24.04-arm
@@ -665,19 +669,22 @@ jobs:
           rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
           df -h "$IDROID_LOCAL_DIR"
       - name: Guest tests
+        env:
+          IDROID_KNOWN_FAILURES: ${{ matrix.known }}
         run: |
           IDROID_PREPARE=only scripts/run.sh
           IDROID_PREPARE=skip scripts/run.sh /usr/local/bin/hello 2>&1 | tail -20 || true
           # Host tests already ran in the `local` job.
           time IDROID_PREPARE=skip scripts/test-guest.sh --no-host
           # The H.264 preset fix is specific to this job's iPhone cache.
-          IDROID_PREPARE=skip scripts/test-guest.sh --no-host avcpreset
+          [ "$IOS" != 27.2.1 ] || IDROID_PREPARE=skip scripts/test-guest.sh --no-host avcpreset
       - name: Wallpaper preview and ABI tests
         # After a failed guest test too: each says something the other does not.
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           # This job pins the iPhone cache. A missing overlay must fail the test.
-          test -s "$IDROID_LOCAL_DIR/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/idroid-cpu"
+          # iOS 18's patches are in its cache itself: it has no overlay.
+          [ "$IOS" != 27.2.1 ] || test -s "$IDROID_LOCAL_DIR/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/idroid-cpu"
           POSTER_SCRATCH="$RUNNER_TEMP/poster-scratch"
           mkdir -p "$POSTER_SCRATCH"
           "$IDROID_LOCAL_DIR/ikernel" --root "$IDROID_LOCAL_DIR/root" --scratch "$POSTER_SCRATCH" \

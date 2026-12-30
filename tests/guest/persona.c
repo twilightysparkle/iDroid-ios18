@@ -22,6 +22,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "release.h"
+
 kern_return_t mach_voucher_attr_command(mach_voucher_t, mach_voucher_attr_key_t, mach_voucher_attr_command_t,
                                         mach_voucher_attr_content_t, mach_voucher_attr_content_size_t,
                                         mach_voucher_attr_content_t, mach_voucher_attr_content_size_t*);
@@ -219,16 +221,22 @@ int main(int argc, char** argv) {
   int (*find)(const char*, uid_t, uid_t*, size_t*) = dlsym(RTLD_DEFAULT, "kpersona_find");
   int (*find_by_type)(int, uid_t*, size_t*) = dlsym(RTLD_DEFAULT, "kpersona_find_by_type");
   uint32_t info[87] = {2};
-  bad += !lookup || lookup(1000, info) != 0 || info[86] != 501 ||
-         strcmp((const char*)info + 88, "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5") != 0;
+  // iOS 18's usermanagerd registers the mobile persona itself, under a name of its own
+  // (kernel/persona.h): without it, as here, there is none.
+  const int registers_own = before_ios27();
+  if (registers_own)
+    bad += !lookup || lookup(1000, info) == 0;
+  else
+    bad += !lookup || lookup(1000, info) != 0 || info[86] != 501 ||
+           strcmp((const char*)info + 88, "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5") != 0;
   {
     uid_t ids[8] = {};
     size_t n = 8;
     int r_name = find ? find("FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5", (uid_t)-1, ids, &n) : -1;
-    int ok_name = r_name == 1 && n == 1 && ids[0] == 1000;
+    int ok_name = registers_own ? r_name == -1 && n == 0 : r_name == 1 && n == 1 && ids[0] == 1000;
     n = 8;
     int r_id = find ? find(NULL, 1000, ids, &n) : -1;
-    int ok_id = r_id == 1 && n == 1 && ids[0] == 1000;
+    int ok_id = registers_own ? r_id == -1 && n == 0 : r_id == 1 && n == 1 && ids[0] == 1000;
     n = 8;
     errno = 0;
     int r_miss = find ? find("00000000-0000-0000-0000-000000000000", (uid_t)-1, ids, &n) : 0;
@@ -239,7 +247,7 @@ int main(int argc, char** argv) {
     int ok_none = r_none == -1 && errno == EINVAL && n == 0;
     n = 8;
     int r_def = find_by_type ? find_by_type(5 /*PERSONA_DEFAULT*/, ids, &n) : -1;
-    int ok_def = r_def == 1 && n == 1 && ids[0] == 1000;
+    int ok_def = registers_own ? r_def == -1 && n == 0 : r_def == 1 && n == 1 && ids[0] == 1000;
     n = 8;
     int r_proxy = find_by_type ? find_by_type(6 /*PERSONA_SYSTEM_PROXY*/, ids, &n) : -1;
     int ok_proxy = r_proxy == 1 && n == 1 && ids[0] == 1001;

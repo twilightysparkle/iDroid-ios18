@@ -42,6 +42,8 @@ struct GuestAbi {
   // CoreMotion's reports in a HID event, device motion (version 3) and compass (version 2): it
   // refuses one of another length. iOS 27 has eight bytes more at the end of both.
   uint32_t motion_report, compass_report;
+  // Wi-Fi's RSSI_CHANGED (wifi.cpp): its length, and where the transmit speed is in it.
+  uint32_t wifi_signal_size, wifi_signal_tx_rate;
 };
 
 inline constexpr GuestAbi kAbi27 = {
@@ -50,6 +52,7 @@ inline constexpr GuestAbi kAbi27 = {
     true,
     376,
     60, 108,
+    0x250, 0x90,
 };
 
 inline constexpr GuestAbi kAbi18 = {
@@ -58,6 +61,7 @@ inline constexpr GuestAbi kAbi18 = {
     false,
     344,
     52, 100,
+    0x14c, 0x40,
 };
 
 }  // namespace idroid

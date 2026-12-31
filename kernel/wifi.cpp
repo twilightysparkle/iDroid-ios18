@@ -139,14 +139,13 @@ struct RssiChangedData {
   uint8_t has_noise;
   uint8_t pad1;
   int16_t noise;
-  uint8_t pad2[0x90 - 0x12];
-  uint32_t tx_rate;
-  uint32_t tx_fallback_rate;
-  uint32_t rx_rate;
-  uint8_t pad3[0x250 - 0x9c];
+  // From here the releases differ. The transmit speed is at GuestAbi's wifi_signal_tx_rate, then
+  // the fallback and receive speeds.
+  uint8_t rest[0x250 - 0x12];
 };
 static_assert(offsetof(RssiChangedData, snr) == 0x0c && offsetof(RssiChangedData, noise) == 0x10 &&
-              offsetof(RssiChangedData, tx_rate) == 0x90 && sizeof(RssiChangedData) == 0x250);
+              sizeof(RssiChangedData) == kAbi27.wifi_signal_size &&
+              sizeof(RssiChangedData) >= kAbi18.wifi_signal_size);
 
 struct A80211Req {
   char if_name[16];
@@ -418,13 +417,15 @@ RssiChangedData rssi_changed(const Report& r) {
   d.rssi = std::clamp(r.rssi, -100, -20);
   d.noise = -95;
   d.snr = static_cast<int16_t>(std::max(0, d.rssi + 95));
-  d.tx_rate = r.link_speed;  // Android's transmit speed; the receive speed is not known here
+  // Android's transmit speed; the receive speed is not known here
+  memcpy(reinterpret_cast<uint8_t*>(&d) + identity::abi().wifi_signal_tx_rate, &r.link_speed,
+         sizeof r.link_speed);
   return d;
 }
 
 void push_rssi_changed_locked(const Report& r) {
   const RssiChangedData d = rssi_changed(r);
-  push_80211_event_locked(kEvtRssiChanged, &d, sizeof d);
+  push_80211_event_locked(kEvtRssiChanged, &d, identity::abi().wifi_signal_size);
 }
 
 void push_dl_event_locked(uint32_t code) {

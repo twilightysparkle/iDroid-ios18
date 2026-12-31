@@ -33,6 +33,7 @@
 
 #include "../../kernel/battery.h"
 #include "../../kernel/darwin.h"
+#include "../../kernel/guest_abi.h"
 #include "../../kernel/hostlink.h"
 #include "../../kernel/network_route.h"
 #include "../../kernel/shm.h"
@@ -42,7 +43,12 @@
 #include "../../kernel/wifi.h"
 
 namespace idroid {
-namespace identity { bool mac() { return false; } bool phone() { return true; } }
+namespace identity {
+bool mac() { return false; }
+bool phone() { return true; }
+static const GuestAbi* test_abi = &kAbi27;
+const GuestAbi& abi() { return *test_abi; }
+}
 bool g_carplay = false;
 char g_exe_path[1024]{};
 
@@ -1434,6 +1440,7 @@ void test_rssi_changed() {
   KevMsg ev{};
   while (recv_kev(fd, &ev, 50)) {}
 
+  uint32_t size = 0x250, tx_at = 0x90;
   auto is_signal = [&](int32_t rssi) {
     int32_t got = 0;
     int16_t snr = 0, noise = 0;
@@ -1441,9 +1448,9 @@ void test_rssi_changed() {
     memcpy(&got, ev.data + 16 + 4, 4);
     memcpy(&snr, ev.data + 16 + 0x0c, 2);
     memcpy(&noise, ev.data + 16 + 0x10, 2);
-    memcpy(&tx_rate, ev.data + 16 + 0x90, 4);
-    memcpy(&rx_rate, ev.data + 16 + 0x98, 4);
-    return ev.event_code == 39 && ev.total_size == 24 + 16 + 0x250 && !strcmp(reinterpret_cast<char*>(ev.data), "en0") &&
+    memcpy(&tx_rate, ev.data + 16 + tx_at, 4);
+    memcpy(&rx_rate, ev.data + 16 + tx_at + 8, 4);
+    return ev.event_code == 39 && ev.total_size == 24 + 16 + size && !strcmp(reinterpret_cast<char*>(ev.data), "en0") &&
            ev.data[16] == 1 && got == rssi && ev.data[16 + 0x0b] == 1 && snr == rssi + 95 &&
            ev.data[16 + 0x0e] == 1 && noise == -95 && tx_rate == r.link_speed && rx_rate == 0;
   };
@@ -1453,6 +1460,18 @@ void test_rssi_changed() {
   wifi::report(r);
   check(recv_kev(fd, &ev, 200) && is_signal(-71), "a new signal is one RSSI_CHANGED");
   check(!recv_kev(fd, &ev, 50), "and nothing else");
+  identity::test_abi = &kAbi18;
+  size = 0x14c;
+  tx_at = 0x40;
+  r.rssi = -70;
+  wifi::report(r);
+  check(recv_kev(fd, &ev, 200) && is_signal(-70), "iOS 18's is shorter, with the speed at its own place");
+  identity::test_abi = &kAbi27;
+  size = 0x250;
+  tx_at = 0x90;
+  r.rssi = -71;
+  wifi::report(r);
+  check(recv_kev(fd, &ev, 200) && is_signal(-71), "and iOS 27's is as before");
 
   // en0's address and the signal change in one report: both are told.
   int fd_inet = open_filtered_kev(1, 1);

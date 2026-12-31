@@ -119,6 +119,11 @@ jobs:
         run: |
           scripts/gpu-sources.sh reims-vgpu
           JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
+      # iOS 18's dyld refuses a bundle made for a newer iOS, and iOS 18 then draws without the GPU.
+      - name: The iOS bundle is one iOS 18 takes
+        run: |
+          xcrun vtool -show-build build/gpu/bundle/reims-graphics.bundle/reims-graphics | tee /dev/stderr |
+            grep -qE '^ *minos 18\.0$'
 
       # One archive, which keeps the files' modes as they are: an artifact's files lose them.
       - name: Pack

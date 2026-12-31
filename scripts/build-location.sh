@@ -12,7 +12,7 @@ O=build/guest-location
 mkdir -p "$O"
 T=$(mktemp -d "$O/.build.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min="${IOS_MIN:-27.0}" -O1 -Wall -fobjc-arc \
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min="${IOS_MIN:-18.0}" -O1 -Wall -fobjc-arc \
   -framework Foundation -framework CoreLocation -framework ExternalAccessory \
   guest/location/idroid-location.m -o "$T/idroid-location"
 codesign -f -s - --entitlements guest/location/entitlements.plist "$T/idroid-location"

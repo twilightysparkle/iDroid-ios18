@@ -11,7 +11,7 @@ build_adapter() {
     dir="$stage/native-clock-$1"
     mkdir -p "$dir"
     file="$dir/idroid-stopwatch.dylib"
-    min=${IOS_MIN:-27.0}
+    min=${IOS_MIN:-18.0}
     if [ "$3" = watchos ]; then min=${WATCHOS_MIN:-27.0}; fi
     xcrun --sdk "$2" clang -target "arm64e-apple-$3$min" -Os -Wall -Wextra -Werror \
         -dynamiclib -fobjc-arc -framework Foundation -DIDROID_WATCH="$4" \

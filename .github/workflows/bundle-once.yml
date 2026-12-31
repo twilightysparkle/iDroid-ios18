@@ -13,6 +13,7 @@ permissions:
 
 env:
   XCODE_VERSION: "27.2"
+  IOS_MIN: "18.0"
 
 jobs:
   bundle:

@@ -492,7 +492,7 @@ iOS stops guest scans, the guest's GATT client and guest headset playback. Andro
 other connections stay on.
 The firmware remembers the iOS switch across restarts.
 
-With iPhone14,7 on 24B156, `--bluetooth-socket` publishes the radio module in
+With iPhone14,7 on 24B156 or 22G100 (iOS 18.6.2), `--bluetooth-socket` publishes the radio module in
 IOKit and selects the firmware's virtual H4 transport only for `bluetoothd`.
 Safe mode and unsupported devices keep the idle VM path. The stock daemon
 handles apps and their iOS permissions. On this build, Settings uses Classic

@@ -64,8 +64,8 @@ for bin in "$IOS_BIN" "$TVOS_BIN"; do
     exit 1
   fi
   # A library the binary requires by @rpath is Xcode's own and in no guest: dyld would never
-  # start the daemon. Swift 6.4 requires libswiftCompatibilitySpan, for swift-collections, on
-  # systems before 26. The project links it weakly: nothing here calls what needs it.
+  # start the daemon. Code that uses Span requires libswiftCompatibilitySpan on systems before
+  # 26, as swift-collections does from 1.3: the project keeps 1.2.1 (swift-nio takes 1.1 on).
   if otool -l "$bin" | grep -A2 'cmd LC_LOAD_DYLIB$' | grep '@rpath/'; then
     echo "build-daemon.sh: $bin requires a library the guests have not" >&2
     exit 1

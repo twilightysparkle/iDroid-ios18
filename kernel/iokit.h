@@ -24,6 +24,8 @@ extern uint32_t g_panel_ppi;
 // Whether digitizer and pointer events have doubles (iOS 27) or fixed point (iOS 18); main sets
 // it from identity::abi().
 extern bool g_hid_doubles;
+// The lengths of CoreMotion's reports (GuestAbi); main sets them.
+extern uint32_t g_motion_report, g_compass_report;
 extern int g_touch_rotate;  // degrees (0, 90, 180, 270) applied to touch-as-trackpad deltas
 // --glass-lead US: how long before a frame is on the glass the display's frame info says it was
 // shown, in microseconds, in place of the lead the screen's compositor is measured to take

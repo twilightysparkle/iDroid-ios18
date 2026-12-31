@@ -75,6 +75,7 @@ uint32_t g_panel_height = 0;
 uint32_t g_panel_ppi = 0;
 int g_touch_rotate = 0;
 bool g_hid_doubles = true;
+uint32_t g_motion_report = kAbi27.motion_report, g_compass_report = kAbi27.compass_report;
 int g_glass_lead_us = -1;
 bool g_frame_pace = true;
 bool g_adaptive_phase = false;
@@ -4600,7 +4601,8 @@ struct DeviceMotionReport {
   float rotation_rate[3], user_acceleration[3];
   uint8_t trailer[8];
 };
-static_assert(sizeof(DeviceMotionReport) == 60);
+static_assert(sizeof(DeviceMotionReport) == kAbi27.motion_report);
+static_assert(offsetof(DeviceMotionReport, trailer) == kAbi18.motion_report);
 
 struct HidDeviceMotionEvent {
   HidEventHeader h;
@@ -4633,7 +4635,8 @@ struct CompassMotionReport {
   float mount_angle_deg;       // +0x64..0x67: -1.0f = default unrotated mount
   uint32_t trailer;            // +0x68..0x6B: 0
 } __attribute__((packed));
-static_assert(sizeof(CompassMotionReport) == 108);
+static_assert(sizeof(CompassMotionReport) == kAbi27.compass_report);
+static_assert(offsetof(CompassMotionReport, mount_angle_deg) == kAbi18.compass_report);
 static_assert(offsetof(CompassMotionReport, version) == 0x00);
 static_assert(offsetof(CompassMotionReport, calibration_level) == 0x01);
 static_assert(offsetof(CompassMotionReport, status) == 0x02);
@@ -4660,6 +4663,16 @@ struct HidCompassMotionEvent {
 } __attribute__((packed));
 static_assert(sizeof(HidCompassMotionEvent) == 164);
 
+// Sets a motion event's lengths for a report of `report` bytes, which is what the root's
+// CoreMotion takes; and the bytes of an event with its header.
+template <typename Event>
+void set_report_length(Event& e, uint32_t report) {
+  e.length = report;
+  e.size = static_cast<uint32_t>(offsetof(Event, report) - sizeof e.h) + report;
+}
+template <typename Event>
+uint32_t event_bytes(const Event& e) { return static_cast<uint32_t>(sizeof e.h) + e.size; }
+
 // The latest device motion, for the FastPath clients of every process (shared memory, made
 // before the first fork). time_ns: when ikernel received the sample on CLOCK_MONOTONIC.
 struct LatestMotion {
@@ -4683,12 +4696,11 @@ void device_motion_from_host(int node, const float* m, uint64_t time_ns) {
   static uint64_t floor;  // its queue's, and the FastPath clients': one service reports device motion
   HidDeviceMotionEvent e{};
   e.h = {mach_time_of(floor, time_ns), g_nodes[node].id, 1, 0, 1};
-  e.size = sizeof e - sizeof e.h;
   e.type = 1;  // kIOHIDEventTypeVendorDefined
   e.options = 1;
   e.usage_page = kUsagePageAppleVendorMotion;
   e.usage = kUsageDeviceMotion;
-  e.length = sizeof e.report;
+  set_report_length(e, g_motion_report);
   e.report.version = 3;
   e.report.status_high = 1;  // the attitude is known
   memcpy(e.report.attitude, m, 16);
@@ -4703,7 +4715,7 @@ void device_motion_from_host(int node, const float* m, uint64_t time_ns) {
     g_latest_motion->event = e;
   }
   for (auto& h : g_hid)
-    if (h.node == node) hid_enqueue(h, &e, sizeof e);
+    if (h.node == node) hid_enqueue(h, &e, event_bytes(e));
 }
 
 struct HidAmbientLightEventData {  // IOHIDAmbientLightSensorEventData, 80 bytes (iOS 27.2.1's IOKit)
@@ -4754,12 +4766,11 @@ void compass_motion_from_host(int node_04, int node_08, const float* m, uint32_t
   if (primary_node < 0) return;
   HidCompassMotionEvent e{};
   e.h = {mach_time_of(floor, time_ns), g_nodes[primary_node].id, 1, 0, 1};
-  e.size = sizeof e - sizeof e.h;
   e.type = 1;  // kIOHIDEventTypeVendorDefined
   e.options = 1;
   e.usage_page = kUsagePageAppleVendorMotion;
   e.usage = primary_node == node_08 ? kUsageCompassMotionAccessory : kUsageCompassMotion;
-  e.length = sizeof e.report;
+  set_report_length(e, g_compass_report);
   e.report.version = 2;
   const uint32_t raw_level = cal_flags & 0xFFu;
   const bool has_gyro = (cal_flags & 0x100u) != 0;
@@ -4799,7 +4810,7 @@ void compass_motion_from_host(int node_04, int node_08, const float* m, uint32_t
     e.h.sender = g_nodes[node].id;
     e.usage = usage;
     for (auto& h : g_hid)
-      if (h.node == node) hid_enqueue(h, &e, sizeof e);
+      if (h.node == node) hid_enqueue(h, &e, event_bytes(e));
   };
   enqueue_for(node_04, kUsageCompassMotion);
   enqueue_for(node_08, kUsageCompassMotionAccessory);
@@ -7538,9 +7549,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             shm::Hold hold(slot->lock);
             const uint64_t now = now_ns();
             if (slot->time_ns && now >= slot->time_ns && now - slot->time_ns < max_age_ns) {
-              memcpy(cn.fast_path + 1, &slot->event, sizeof slot->event);
-              __atomic_store_n(cn.fast_path, static_cast<uint32_t>(sizeof slot->event),
-                               __ATOMIC_RELEASE);
+              const uint32_t bytes = event_bytes(slot->event);
+              memcpy(cn.fast_path + 1, &slot->event, bytes);
+              __atomic_store_n(cn.fast_path, bytes, __ATOMIC_RELEASE);
             } else {
               __atomic_store_n(cn.fast_path, 0u, __ATOMIC_RELEASE);
             }
@@ -7556,8 +7567,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                 HidCompassMotionEvent ev = g_latest_compass_motion->event;
                 ev.h.sender = g_nodes[cn.node].id;
                 ev.usage = static_cast<uint16_t>(m->usage);
-                memcpy(cn.fast_path + 1, &ev, sizeof ev);
-                __atomic_store_n(cn.fast_path, static_cast<uint32_t>(sizeof ev), __ATOMIC_RELEASE);
+                memcpy(cn.fast_path + 1, &ev, event_bytes(ev));
+                __atomic_store_n(cn.fast_path, event_bytes(ev), __ATOMIC_RELEASE);
               } else {
                 __atomic_store_n(cn.fast_path, 0u, __ATOMIC_RELEASE);
               }

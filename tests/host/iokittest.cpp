@@ -5485,6 +5485,20 @@ auto test_compass_motion = []() {
       send_sample(0x103u, mono_now);
       expect("compass fastpath fresh sample copies 164B",
              call_fp2("compass fastpath fresh selector 2 ret"), 164);
+      // iOS 18's CoreMotion takes a report of 100 bytes alone.
+      iokit::g_compass_report = kAbi18.compass_report;
+      const uint32_t tail = q04[2];
+      send_sample(0x103u, mono_now);
+      iokit::g_compass_report = kAbi27.compass_report;
+      expect("iOS 18 compass fastpath copies 156B",
+             call_fp2("iOS 18 compass fastpath selector 2 ret"), 156);
+      uint32_t event_size = 0, report_size = 0, queued = 0;
+      memcpy(&event_size, reinterpret_cast<const uint8_t*>(fp + 1) + 28, 4);
+      memcpy(&report_size, reinterpret_cast<const uint8_t*>(fp + 1) + 52, 4);
+      memcpy(&queued, reinterpret_cast<const uint8_t*>(q04 + 3) + tail, 4);
+      expect("iOS 18 compass event size", event_size, 128);
+      expect("iOS 18 compass report size", report_size, 100);
+      expect("iOS 18 compass queue entry", queued, 156);
       send_sample(0x103u, mono_now - 5'000'000'000ULL);
       expect("compass fastpath delayed sample expires to 0",
              call_fp2("compass fastpath delayed selector 2 ret"), 0);

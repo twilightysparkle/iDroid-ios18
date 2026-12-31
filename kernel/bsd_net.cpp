@@ -1204,6 +1204,7 @@ void ctl_close(int fd) {
 // Darwin ntstat wire protocol layouts and message identifiers, from XNU bsd/net/ntstat.h.
 // TcpDesc::tail_pad[32] is locally inferred padding to cover fields added to
 // nstat_tcp_descriptor in macOS 27 (xnu-13432) so NetworkStatistics.framework accepts the record.
+// iOS 18's descriptor ends before it (GuestAbi::nstat_tcp_size).
 namespace ntstat {
 
 struct Hdr {
@@ -1257,7 +1258,8 @@ struct TcpDesc {
   uint8_t fallback_mode, reserved[3];
   uint8_t tail_pad[32];  // accommodate newer Darwin nstat_tcp_descriptor trailing fields
 };
-static_assert(sizeof(TcpDesc) == 376);
+static_assert(sizeof(TcpDesc) == kAbi27.nstat_tcp_size);
+static_assert(offsetof(TcpDesc, tail_pad) == kAbi18.nstat_tcp_size);
 
 struct UdpDesc {
   uint64_t upid, eupid, start_timestamp, timestamp;
@@ -1469,7 +1471,7 @@ void emit_source(int peer, uint32_t reply_type, uint64_t ctx, uint32_t provider,
   } else {
     return;
   }
-  size_t dsz = tcp ? sizeof(TcpDesc) : sizeof(UdpDesc);
+  size_t dsz = tcp ? identity::abi().nstat_tcp_size : sizeof(UdpDesc);
   if (tcp) {
     TcpDesc td{};
     fill_tcp_desc(td, sn);

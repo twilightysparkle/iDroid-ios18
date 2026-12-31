@@ -255,7 +255,9 @@ namespace commpage {
 uint64_t absolute_time() { return mock_time; }
 }  // namespace commpage
 namespace identity {
+static const GuestAbi* test_abi = &kAbi27;
 bool ios() { return false; }
+const GuestAbi& abi() { return *test_abi; }
 }  // namespace identity
 namespace proc {
 void* shared_slot(const char* name, size_t size) {
@@ -2241,6 +2243,30 @@ int main() {
     uint32_t t2 = 0;
     if (n2 >= 16) memcpy(&t2, pkt + 8, 4);
     check("ntstat emits SUCCESS after ADD_ALL_SRCS", n2 == 16 && t2 == 0);
+
+    // iOS 18 reads what follows its TCP descriptor as extension items: an update ends with it.
+    for (const auto* abi : {&idroid::kAbi27, &idroid::kAbi18}) {
+      idroid::identity::test_abi = abi;
+      uint8_t one[24] = {};
+      const uint64_t one_ctx = 9;
+      const uint32_t one_type = 1007;  // GET_UPDATE
+      const uint16_t one_len = sizeof one;
+      memcpy(one, &one_ctx, 8);
+      memcpy(one + 8, &one_type, 4);
+      memcpy(one + 12, &one_len, 2);
+      memcpy(one + 16, &srcref, 8);
+      memcpy(gmem + kData, one, sizeof one);
+      r = call(B_sendto, {static_cast<uint64_t>(ctl), G(kData), sizeof one, 0, 0, 0});
+      const ssize_t got = recv(ctl, pkt, sizeof pkt, MSG_DONTWAIT);
+      uint32_t type = 0, pid = 0;
+      uint16_t length = 0;
+      memcpy(&type, pkt + 8, 4);
+      memcpy(&length, pkt + 12, 2);
+      memcpy(&pid, pkt + 152 + 116, 4);
+      check("ntstat update has the release's TCP descriptor",
+            r.err == 0 && type == 10006 && got == 152 + abi->nstat_tcp_size && length == got && pid == 42);
+    }
+    idroid::identity::test_abi = &idroid::kAbi27;
 
     // REM_SRC must keep the source suppressed on subsequent GET_UPDATE(ALL).
     uint8_t rem_req[24] = {};

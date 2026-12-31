@@ -286,6 +286,8 @@ int main(int argc, char** argv) {
     vm::set_reclaim_abi(abi.reclaim);
     iosurface::set_abi(abi.surface);
     iokit::g_hid_doubles = abi.hid_doubles;
+    iokit::g_motion_report = abi.motion_report;
+    iokit::g_compass_report = abi.compass_report;
     // iOS 18.6 keeps the shorter watch, which was measured there alone.
     if (!spin_given && identity::ios18()) shm::g_spin_cap_us = std::min(shm::g_spin_cap_us, shm::kSpinCapIos18Us);
     // iOS 18.6's render server asks for its framebuffer in the lossless form (&BGA) and compares

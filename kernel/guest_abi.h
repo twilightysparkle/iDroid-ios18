@@ -36,18 +36,28 @@ struct GuestAbi {
   SurfaceAbi surface;
   // Whether digitizer and pointer events in a HID queue have doubles, not 16.16 fixed point.
   bool hid_doubles;
+  // A TCP flow's descriptor in a network statistics message (bsd_net.cpp): what follows it is
+  // read as extension items.
+  uint32_t nstat_tcp_size;
+  // CoreMotion's reports in a HID event, device motion (version 3) and compass (version 2): it
+  // refuses one of another length. iOS 27 has eight bytes more at the end of both.
+  uint32_t motion_report, compass_report;
 };
 
 inline constexpr GuestAbi kAbi27 = {
     {0x58, 0x68, 0x60, 0x80, true},
     {0xa0, 0x88, 0x90, 0x98, 0x84, 0x34, 0x3fffff},
     true,
+    376,
+    60, 108,
 };
 
 inline constexpr GuestAbi kAbi18 = {
     {0x18, 0x20, 0x28, 0x30, false},
     {0x90, 0x78, 0x80, 0x88, 0x74, 0x30, 0x3ffff},
     false,
+    344,
+    52, 100,
 };
 
 }  // namespace idroid

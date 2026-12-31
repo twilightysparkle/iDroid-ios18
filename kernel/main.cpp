@@ -288,6 +288,19 @@ int main(int argc, char** argv) {
     iokit::g_hid_doubles = abi.hid_doubles;
     // iOS 18.6 keeps the shorter watch, which was measured there alone.
     if (!spin_given && identity::ios18()) shm::g_spin_cap_us = std::min(shm::g_spin_cap_us, shm::kSpinCapIos18Us);
+    // iOS 18.6's render server asks for its framebuffer in the lossless form (&BGA) and compares
+    // the surface's format before each frame. A surface here is linear and says so
+    // (compress_normalize), so it made a new one every frame and drew the whole screen into it,
+    // for the Clock icon's second hand too. Asked for linear, it keeps its three and draws what
+    // changed. First, so that a --system-env of the same name replaces it.
+    if (identity::ios18() && proc::g_nguest_env < 16) {
+      for (int j = proc::g_nguest_env++; j > 0; --j) {
+        proc::g_guest_env[j] = proc::g_guest_env[j - 1];
+        proc::g_guest_env_all[j] = proc::g_guest_env_all[j - 1];
+      }
+      proc::g_guest_env[0] = "CA_DISABLE_FRAMEBUFFER_COMPRESSION=1";
+      proc::g_guest_env_all[0] = true;
+    }
   }
   if (bluetooth::socket_path) {
     // Keep the idle VM fallback for other roots or a developer's own transport.

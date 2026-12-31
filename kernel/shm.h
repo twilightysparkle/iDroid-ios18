@@ -91,6 +91,10 @@ bool wait_raw(std::atomic<uint32_t>* word, uint32_t expect, int64_t timeout_ns,
 // sleeping thread on another, often idle and slowly clocked, CPU, and the waiter no switch out
 // and back in. The most a wait is watched, in microseconds; 0: never (nor with one online CPU).
 extern uint32_t g_spin_cap_us;
+// iOS 18.6's, unless --rcv-spin says otherwise. At 60 Hz on the Galaxy S25, opening and scrolling
+// Clock and Settings took 1.24 CPUs with 50 us and 1.37 with 200, over the same frames and with
+// the same time from a touch to its picture (measured, 2026-12-31).
+constexpr uint32_t kSpinCapIos18Us = 50;
 
 // Whether a thread's waits on one object are watched, learned from how its recent watches
 // went (as adaptive mutexes learn whether to spin). A watch is the full cap: watches cut to

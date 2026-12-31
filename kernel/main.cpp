@@ -3,6 +3,7 @@
 // ikernel: runs one iOS program from the firmware root with this process as its kernel.
 //
 //   ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path] [-e KEY=VALUE]... /guest/path [args...]
+#include <algorithm>
 #include <cstdint>
 #include <dirent.h>
 #include <signal.h>
@@ -125,7 +126,7 @@ int main(int argc, char** argv) {
   const char* torch_socket = nullptr;
   const char* wifi_socket = nullptr;
   int first_pid = -1;
-  bool packages_enabled = false;
+  bool packages_enabled = false, spin_given = false;
   bool home_placement = false;
   const char* envs[64];
   int nenv = 0;
@@ -252,6 +253,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--rcv-spin") && i + 1 < argc) {
       const int us = atoi(argv[++i]);
       shm::g_spin_cap_us = us <= 0 ? 0 : us > 10000 ? 10000 : static_cast<uint32_t>(us);
+      spin_given = true;
     }
     else if (!strcmp(argv[i], "--only") && i + 1 < argc) snprintf(g_log_only, sizeof g_log_only, "%s", argv[++i]);
     else usage();
@@ -284,6 +286,8 @@ int main(int argc, char** argv) {
     vm::set_reclaim_abi(abi.reclaim);
     iosurface::set_abi(abi.surface);
     iokit::g_hid_doubles = abi.hid_doubles;
+    // iOS 18.6 keeps the shorter watch, which was measured there alone.
+    if (!spin_given && identity::ios18()) shm::g_spin_cap_us = std::min(shm::g_spin_cap_us, shm::kSpinCapIos18Us);
   }
   if (bluetooth::socket_path) {
     // Keep the idle VM fallback for other roots or a developer's own transport.

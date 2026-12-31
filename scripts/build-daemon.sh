@@ -63,6 +63,13 @@ for bin in "$IOS_BIN" "$TVOS_BIN"; do
     echo "build-daemon.sh: $bin requires _swift_initBorrow" >&2
     exit 1
   fi
+  # A library the binary requires by @rpath is Xcode's own and in no guest: dyld would never
+  # start the daemon. Swift 6.4 requires libswiftCompatibilitySpan, for swift-collections, on
+  # systems before 26. The project links it weakly: nothing here calls what needs it.
+  if otool -l "$bin" | grep -A2 'cmd LC_LOAD_DYLIB$' | grep '@rpath/'; then
+    echo "build-daemon.sh: $bin requires a library the guests have not" >&2
+    exit 1
+  fi
 done
 
 T="$(mktemp -d "$OUT/.stage.XXXXXX")"

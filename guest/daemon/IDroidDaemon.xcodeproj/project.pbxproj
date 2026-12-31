@@ -259,6 +259,7 @@
 					ExternalAccessory,
 					"-weak_framework",
 					Vision,
+					"-weak-lswiftCompatibilitySpan",
 				);
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -287,6 +288,7 @@
 					ExternalAccessory,
 					"-weak_framework",
 					Vision,
+					"-weak-lswiftCompatibilitySpan",
 				);
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;

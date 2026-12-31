@@ -119,11 +119,18 @@ jobs:
         run: |
           scripts/gpu-sources.sh reims-vgpu
           JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
-      # iOS 18's dyld refuses a bundle made for a newer iOS, and iOS 18 then draws without the GPU.
-      - name: The iOS bundle is one iOS 18 takes
+      # iOS 18's dyld refuses a library made for a newer iOS: without the Metal bundle, say, iOS 18
+      # draws on the CPU.
+      - name: The iOS parts are ones iOS 18 takes
         run: |
-          xcrun vtool -show-build build/gpu/bundle/reims-graphics.bundle/reims-graphics | tee /dev/stderr |
-            grep -qE '^ *minos 18\.0$'
+          find build/camera build/guest-* build/gpu/bundle/reims-graphics.bundle -type f | sort | while read -r f; do
+            xcrun vtool -show-build "$f" 2>/dev/null |
+              awk -v f="$f" '$1 == "platform" { ios = $2 == "IOS" } $1 == "minos" && ios { print $2, f }'
+          done | tee build/ios-minimum.txt
+          grep -q reims-graphics build/ios-minimum.txt
+          if awk '$1 + 0 > 18' build/ios-minimum.txt | grep .; then
+            echo "::error::made for a newer iOS than 18"; exit 1
+          fi
 
       # One archive, which keeps the files' modes as they are: an artifact's files lose them.
       - name: Pack
@@ -338,8 +345,9 @@ jobs:
         id: apk
         run: |
           scripts/build-apk.sh | tee build/apk.log
-          # Every part is in it: build-apk.sh only warns about a missing one.
-          if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
+          # Every part is in it: build-apk.sh only warns about a missing one. A repository without
+          # the version's tags (a fork) is no missing part.
+          if grep '^build-apk.sh: no' build/apk.log | grep -v '^build-apk.sh: no git '; then exit 1; fi
           unzip -p build/apk/idroid.apk assets/airplay/H264H7.videoencoder |
             cmp - build/guest-airplay/H264H7.videoencoder
           for side in phone watch; do
